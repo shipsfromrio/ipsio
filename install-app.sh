@@ -70,6 +70,8 @@ else
 fi
 echo "== recipe =="
 cp ipsio.sh "$APP/Contents/Resources/ipsio.sh" && chmod +x "$APP/Contents/Resources/ipsio.sh"
+# The optional transcriber (POST_RECORDING, #15) sources ipsio.sh from its own folder.
+cp transcribe.sh "$APP/Contents/Resources/transcribe.sh" && chmod +x "$APP/Contents/Resources/transcribe.sh"
 echo "== building =="
 # Into a temporary folder first: a failed build must not leave the KeepAlive
 # LaunchAgent pointing at a deleted binary.

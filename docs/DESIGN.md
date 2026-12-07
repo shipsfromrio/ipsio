@@ -1,7 +1,10 @@
 # Design: transcription with speakers, and disk cleanup
 
-No code yet. This file exists so the code is born in the right order:
-determinism before AI, and measurement before trust.
+This file exists so the code is born in the right order: determinism before
+AI, and measurement before trust. Built so far: the hook, and `transcribe.sh`
+(#15), steps 1, 4 and 6 below in their simplest form (each side's track
+copied out with `-map 0:a:N -c copy`, a pluggable engine, one Markdown file;
+all or nothing). Steps 2, 3 and 5 and the cleanup have no code yet.
 
 ## 1. Transcription with who said what
 

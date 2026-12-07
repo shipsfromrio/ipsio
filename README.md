@@ -220,6 +220,7 @@ menu. It is right as long as the Mac and the calendar share a time zone.
 | `OPEN_LINK_BEFORE_MIN` | `1` | how many minutes before the start the link opens |
 | `OPEN_BROWSER` | `Google Chrome` | the browser for `OPEN_LINK`, a Chromium one (`Microsoft Edge`, `Brave Browser`) |
 | `POST_RECORDING` | empty | command run after each saved recording, with the `.mkv` as `$1` (see below) |
+| `TRANSCRIBE_COMMAND` | empty | the engine of `transcribe.sh`: gets one track as `$1`, prints its text (see below) |
 | `ON_ALARM` | empty | command run when an alarm goes off, with the reason as `$1` and the recording as `$2` (see below) |
 | `PROJETOS_SINAL_*` | empty | report each recording to an office panel (see below) |
 
@@ -236,7 +237,36 @@ recording is handed over once (stopping again does not re-run it), and the
 cannot read (**FILE DOES NOT OPEN**), also gets its `.sha256` and goes to
 `POST_RECORDING`: it is the one that most needs evidence.
 
-    POST_RECORDING='~/bin/transcribe.sh'
+    POST_RECORDING='~/bin/copy-to-backup.sh'
+
+### Transcription (optional)
+
+`transcribe.sh`, installed next to `ipsio.sh` in the app, is a transcriber
+for the hook:
+
+    POST_RECORDING='bash ~/Applications/Ipsio.app/Contents/Resources/transcribe.sh'
+    TRANSCRIBE_COMMAND='~/bin/whisper-track.sh'
+
+It transcribes each side on its own track, never the mix (on the mix two
+people talking at once become one sentence): in a meeting, track 2 (the
+computer: the others) and track 3 (the microphone: you); in a class, track 1.
+Each track is taken out with `ffmpeg -map 0:a:N -c copy` (no re-encoding) into
+a private work folder and handed to `TRANSCRIBE_COMMAND` as `$1` (Matroska
+audio, `.mka`); the command prints the text. The result goes next to the
+video, `<name>.transcript.md`, one section per side. If a side fails or comes
+back empty, no transcript is written (one side alone would read as if only
+the others, or only you, had spoken), `post-recording.log` says which side is
+missing, and it exits 1. The original is only read. The engine is yours:
+Ipsio sends no audio anywhere; a local Whisper, for example:
+
+    #!/bin/bash
+    # ~/bin/whisper-track.sh: one track in, its text out (whisper.cpp)
+    w="$1.wav"; trap 'rm -f "$w"' EXIT
+    ffmpeg -nostdin -v error -i "$1" -ar 16000 -ac 1 "$w" &&
+      whisper-cli -m ~/models/ggml-large-v3-turbo.bin -l pt -nt -np -f "$w"
+
+With a panel configured (below), a complete transcript becomes
+`reuniao_transcrita`.
 
 ### When an alarm goes off
 
@@ -265,7 +295,9 @@ the command by hand, to test it.
 Optional, for an office that runs a panel with a `/projetos/sinal` endpoint.
 After the `.sha256` and before `POST_RECORDING`, each saved recording becomes
 two measures (`tipo=operacao`): `reuniao_gravada` (1) and `minutos_gravados`.
-There is no `reuniao_transcrita` yet, because Ipsio does not transcribe.
+A third, `reuniao_transcrita` (1), comes from `transcribe.sh` when every side of
+the recording was transcribed, with the same `ref`: only the event, never the
+text, which has no field in the signal.
 
 | Key (conf or environment) | What it is |
 |---|---|
@@ -319,9 +351,10 @@ from an old signature: remove it with "−" in Settings and turn it on again.
 
 ## Next
 
-Transcription with who said what (using the separate tracks) and disk cleanup
-(deleting the video after N days, keeping audio and transcript) are designed
-in [`docs/DESIGN.md`](docs/DESIGN.md), with no code yet.
+Transcription per track exists (`transcribe.sh`, above). Splitting the others
+among several people, removing the speaker's echo from your track, and disk
+cleanup (deleting the video after N days, keeping audio and transcript) are
+designed in [`docs/DESIGN.md`](docs/DESIGN.md), with no code yet.
 
 ## Develop
 

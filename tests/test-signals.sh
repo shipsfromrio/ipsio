@@ -18,7 +18,9 @@
 # - PROJETOS_SINAL_DESLIGADO=1 neither queues nor sends; without URL or secret
 #   it queues and sends nothing;
 # - a field that looks like a CPF/CNPJ is refused before it is queued;
-# - the secret never reaches curl's command line, the log or the queue.
+# - the secret never reaches curl's command line, the log or the queue;
+# - reuniao_transcrita (#15) carries the recording's ref, alvo and meta, and
+#   no text: the transcript has no way into it.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="${IPSIO_SCRIPT:-$HERE/../ipsio.sh}"
@@ -105,6 +107,22 @@ reset; fn "signal_recording \"$ROOT/rec/2026-10-11_10-00 Class.mkv\" $SHA 60 cla
 B=$(cat "$STUB/bodies" 2>/dev/null)
 lacks "no lawsuit number in the name, no caso_hash" "$B" "caso_hash"
 has "a class is alvo aula" "$B" '"alvo":"aula"'
+
+# ------------------------------------------------- reuniao_transcrita ---
+reset; fn "signal_transcribed \"$ROOT/rec/$NAME\" $SHA meeting" "${CFG[@]}" PROJETOS_SINAL_SAL=pepper-zz >/dev/null
+B=$(cat "$STUB/bodies" 2>/dev/null)
+same "a transcribed recording is one measure" "$(lines "$STUB/bodies")" "1"
+has "reuniao_transcrita with value 1" "$B" '"metrica":"reuniao_transcrita","valor":1,'
+has "reuniao_transcrita has the recording's ref" "$B" "\"ref\":\"$(grouped "$SHA")\""
+has "reuniao_transcrita has its own idempotencia" "$B" "\"idempotencia\":\"ipsio:reuniao_transcrita:$SHA\""
+has "reuniao_transcrita has the recording's caso_hash" "$B" "\"caso_hash\":\"$(grouped "$(sha_str "pepper-zz00012345620248190001")")\""
+has "a transcribed meeting is alvo reuniao" "$B" '"alvo":"reuniao"'
+lacks "reuniao_transcrita never carries the title" "$B" "Zqxwv"
+lacks "reuniao_transcrita never carries the file name" "$B" ".mkv"
+lacks "reuniao_transcrita never carries the lawsuit number" "$B" "00012345620248190001"
+same "reuniao_transcrita has only the panel's fields" "$(printf '%s' "$B" | grep -oE '"[a-z_]+":' | sort -u | tr -d '":' | tr '\n' ' ')" "alvo caso_hash idempotencia meta metrica modo ocorrido_em projeto ref tipo valor "
+reset; fn "signal_transcribed \"$ROOT/rec/$NAME\" $SHA meeting" "${CFG[@]}" PROJETOS_SINAL_DESLIGADO=1 >/dev/null
+[ -e "$Q" ] && fail "the kill switch queues no reuniao_transcrita" || ok "the kill switch queues no reuniao_transcrita"
 
 # ------------------------------------------------- queue and resend ---
 reset; echo 503 > "$STUB/codes"; record "${CFG[@]}" >/dev/null
