@@ -982,12 +982,22 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     /// minute before each calendar meeting, "ipsio.sh open-link <link>": old
     /// meeting tabs closed, the link in a clean browser window. Once per meeting,
     /// off the main thread; the script decides what to close and is the bench's.
+    /// #18: a link the browser did not open (OPEN_FAILED) leaves the log: an
+    /// alert and the open_failed alarm, with the meeting start.
     func openLinkCalendar() {
         guard readConf()["OPEN_LINK"] == "1" else { return }
         guard let m = Schedule.openDue(now: Date(), meetings: meetings, skipped: skipped, opened: linkOpened,
                                        lead: minutes("OPEN_LINK_BEFORE_MIN", 1)) else { return }
         linkOpened.insert(m.id)
-        DispatchQueue.global().async { _ = self.run("open-link", [m.link]) }
+        DispatchQueue.global().async {
+            let r = self.run("open-link", [m.link])
+            let s = self.parse(r)
+            guard s.state["verdict"] == "OPEN_FAILED" else { return }
+            DispatchQueue.main.async {
+                self.hookAlarm("open_failed", file: Schedule.stamp(m.start))
+                self.alert(s.title, m.title + "\n" + s.body)
+            }
+        }
     }
 
     /// One line per preflight problem, with the setup window's own title for

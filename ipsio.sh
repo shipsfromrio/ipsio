@@ -380,9 +380,10 @@ after_save() {
 # sound for 90 s), microphone (a dead microphone for 90 s), died (the
 # recorder stopped by itself), not_started (a calendar meeting did not start
 # recording: permission missing or the start refused), missed (a calendar
-# meeting passed while the app was not running, #3) or preflight (15 minutes
-# before a calendar meeting, a check found what would refuse or cut it, #9).
-# For the last three there is no file: $2 is the meeting start, 2026-10-07_08-58, the form recording
+# meeting passed while the app was not running, #3), preflight (15 minutes
+# before a calendar meeting, a check found what would refuse or cut it, #9) or
+# open_failed (with OPEN_LINK=1, open-link could not open the meeting's link,
+# #18). For the last four there is no file: $2 is the meeting start, 2026-10-07_08-58, the form recording
 # names begin with. The hook gets the reason as $1 and the
 # recording, when known, as $2 (a phone notification or a page plugs in here:
 # nobody may be at the Mac to see the yellow icon). Same rules as
@@ -1114,7 +1115,7 @@ case "$1" in
   doctor) doctor; exit $?;;
   # alarm <reason> [file]: the app's alarm went off; runs ON_ALARM (see on_alarm).
   alarm)
-    case "${2:-}" in silence|microphone|died|not_started|missed|preflight) ;; *) echo "usage: ipsio.sh alarm silence|microphone|died|not_started|missed|preflight [file]"; state verdict=BAD_ALARM; exit 1;; esac
+    case "${2:-}" in silence|microphone|died|not_started|missed|preflight|open_failed) ;; *) echo "usage: ipsio.sh alarm silence|microphone|died|not_started|missed|preflight|open_failed [file]"; state verdict=BAD_ALARM; exit 1;; esac
     on_alarm "$2" "${3:-$(current_file)}"
     state verdict=ALARM reason="$2" hook="$([ -n "${ON_ALARM:-}" ] && echo 1 || echo 0)"
     ;;

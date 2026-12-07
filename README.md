@@ -168,7 +168,8 @@ closing tab 2 first would turn tab 3 into tab 2 and close the wrong one. A tab
 already in the same meeting is kept and no second one opens (someone may
 have joined early). Only meeting links open; each meeting opens once, and
 not at all once as many minutes have passed since its start. The first time, macOS asks
-to let Ipsio control the browser (Automation).
+to let Ipsio control the browser (Automation). A link the browser does not
+open gives an alert and the `open_failed` alarm (below).
 
 Sources (you can use more than one; no credential lives in the code):
 
@@ -282,6 +283,7 @@ The yellow icon and the alert only help someone looking at the Mac. If
 | `not_started` | a calendar meeting did not start recording (permission missing, or the start refused); `$2` is the meeting start, `2026-10-07_08-58` |
 | `missed` | a calendar meeting passed while the app was not running (the Mac off, restarting, or nobody logged in); `$2` is the meeting start |
 | `preflight` | 15 minutes before a calendar meeting, something that would refuse or cut its recording; `$2` is the meeting start |
+| `open_failed` | with `OPEN_LINK=1`, the browser did not open a calendar meeting's link; `$2` is the meeting start |
 
 It runs in the background, with its output and exit code in
 `~/.ipsio/alarm.log`; a failing command changes nothing in the recording.
