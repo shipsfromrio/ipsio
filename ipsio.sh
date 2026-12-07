@@ -1,8 +1,8 @@
 #!/bin/bash
 # ipsio.sh: records the SCREEN + the COMPUTER SOUND (through BlackHole) and,
 # in meeting mode, the MICROPHONE too, into a single .mkv.
-# Usage: start | level | check | status | stop | test | doctor | alarm | folder |
-#        title | output | device | language | mode | microphone
+# Usage: start | level | check | status | stop | test | doctor | alarm | cut |
+#        folder | title | output | device | language | mode | microphone
 #
 # Every recording rule lives here; the Ipsio app only calls subcommands and
 # shows their output. Output speaks in two layers: first line = the verdict in
@@ -149,6 +149,15 @@ t() {
     doctor_calendar) echo "OK  calendar: $1";;
     doctor_no_autologin) echo "!   automatic login is off: after a restart (update, power cut) the Mac waits at the login window and nothing records until someone logs in. System Settings > Users & Groups > Automatically log in as (needs FileVault off).";;
     doctor_other_recorder) echo "!   another recorder is running (pid $1): two programs reading BlackHole at once can leave one of them silent. Stop it before Ipsio records.";;
+    cut_usage) echo "usage: ipsio.sh cut <recording> ['YYYY-MM-DD HH:MM HH:MM Name' ...]   (no meetings: $DIR/calendar.txt; '-': read them from stdin)";;
+    cut_no_file) echo "FILE NOT FOUND"; echo "There is no recording at $1.";;
+    cut_no_start) echo "START UNKNOWN"; echo "$1 has no .start next to it and its name does not begin with YYYY-MM-DD_HH-MM: without the wall-clock start the cut would land on the wrong second.";;
+    cut_bad_entry) echo "MEETING NOT UNDERSTOOD"; echo "This line is not 'YYYY-MM-DD HH:MM HH:MM Name': $1. Nothing was cut.";;
+    cut_nothing) echo "NOTHING TO CUT"; echo "Fewer than two of the meetings given fall inside $1 ($2 found), so it stays one file.";;
+    cut_failed) echo "CUT FAILED"; echo "ffmpeg could not write $1. The pieces of this run were removed; the original is untouched.";;
+    cut_done) echo "CUT INTO $1 FILES"; echo "One file per meeting, next to the original, copied without re-encoding, each with its .sha256 and .start. The original is untouched.";;
+    cut_piece) echo "  $1  (from $2${3:+ to $3} of the original)";;
+    detail_cut) echo "cut at $1 s; start taken from the $2";;
   esac; else case "$k" in
     already_recording) echo "JÁ ESTÁ GRAVANDO"; echo "Há uma gravação em andamento. Pare antes de começar outra.";;
     no_blackhole) echo "SEM BLACKHOLE"; echo "O driver de áudio BlackHole não aparece nos dispositivos. Rode o install.sh de novo ou reinicie o Mac.";;
@@ -214,6 +223,15 @@ t() {
     doctor_calendar) echo "OK  agenda: $1";;
     doctor_no_autologin) echo "!   o login automático está desligado: depois de um reinício (atualização, queda de energia) o Mac para na tela de login e nada grava até alguém entrar. Ajustes do Sistema > Usuários e Grupos > Iniciar sessão automaticamente como (exige o FileVault desligado).";;
     doctor_other_recorder) echo "!   outro gravador está rodando (pid $1): dois programas lendo o BlackHole ao mesmo tempo podem deixar um deles mudo. Pare-o antes de o Ipsio gravar.";;
+    cut_usage) echo "uso: ipsio.sh cut <gravação> ['AAAA-MM-DD HH:MM HH:MM Nome' ...]   (sem reuniões: $DIR/calendar.txt; '-': lê da entrada padrão)";;
+    cut_no_file) echo "ARQUIVO NÃO ENCONTRADO"; echo "Não há gravação em $1.";;
+    cut_no_start) echo "INÍCIO DESCONHECIDO"; echo "$1 não tem um .start ao lado e o nome não começa com AAAA-MM-DD_HH-MM: sem o início no relógio o corte cairia no segundo errado.";;
+    cut_bad_entry) echo "REUNIÃO NÃO ENTENDIDA"; echo "Esta linha não está no formato 'AAAA-MM-DD HH:MM HH:MM Nome': $1. Nada foi cortado.";;
+    cut_nothing) echo "NADA A CORTAR"; echo "Menos de duas das reuniões informadas caem dentro de $1 (achei $2), então ele fica um arquivo só.";;
+    cut_failed) echo "O CORTE FALHOU"; echo "O ffmpeg não conseguiu escrever $1. Os pedaços desta rodada foram apagados; o original está intacto.";;
+    cut_done) echo "CORTADO EM $1 ARQUIVOS"; echo "Um arquivo por reunião, ao lado do original, copiados sem recodificar, cada um com o seu .sha256 e .start. O original está intacto.";;
+    cut_piece) echo "  $1  (de $2${3:+ até $3} do original)";;
+    detail_cut) echo "cortes em $1 s; início tirado do $2";;
   esac; fi
 }
 
@@ -592,6 +610,130 @@ doctor() {
   state verdict=SETUP_OK mode="$MODE" missing= ok="$okk" calendar="${cal:-none}" warn="$warn" free_gb="${FREE:-}" min_free_gb="$MIN_GB"
 }
 
+# ------------------------------------------------------------------- cut ---
+# cut <recording> [meeting...]: one recording that ran across back-to-back
+# meetings (a manual one, or a calendar one that someone kept going) becomes
+# one file per meeting, next to it. The original is evidence (R7): it is only
+# read, never renamed, trimmed or re-muxed; it stays read-only, with its hash.
+# - Meetings: lines "YYYY-MM-DD HH:MM HH:MM Name" (calendar.txt, and what
+#   CALENDAR_COMMAND prints), as arguments; none given, $DIR/calendar.txt; "-"
+#   reads them from stdin. A line as ipsio-calendar prints it
+#   ("YYYY-MM-DD HH:MM - HH:MM  Name  [list]") works too. A line not
+#   understood refuses the whole cut: a skipped meeting would move a cut.
+# - Where: the recording's wall-clock start to the second comes from its
+#   .start (#8); without one, from the name (YYYY-MM-DD_HH-MM, to the minute).
+#   Only meetings inside the recording count. Between two of them the cut is at
+#   max(end of the first, start of the next): back-to-back meetings cut at the
+#   shared minute, an overlapping one takes over at the first one's end (as the
+#   calendar does when recording), and a gap stays with the first (a meeting
+#   that ran late). A meeting entirely inside another one is no cut. The first
+#   piece starts at 0 and the last one runs to the end: margins are kept.
+# - How: ffmpeg -ss <s> -to <s> -i <original> -map 0 -c copy. No re-encoding
+#   (every track, same quality, seconds per hour of video); a copy can only
+#   start at a keyframe, so each piece may begin up to one keyframe early.
+#   Nothing is lost at the cut; a second or two may appear in both pieces.
+# - Each piece is named as a recording ("YYYY-MM-DD_HH-MM Name.mkv", the minute
+#   it starts), gets its own .start and .sha256 and becomes read-only. No hook
+#   and no panel signal: the minutes were already reported with the original.
+# Date arithmetic is in awk on the wall-clock numbers (no GNU or BSD date
+# flags), in the zone of the .start, the same as the calendar's.
+cut_rec() {
+  local A="$1" dir base ext st from off dur entries plan
+  [ -n "$A" ] || { t cut_usage; state verdict=BAD_CUT; return 1; }
+  shift
+  [ -f "$A" ] || { t cut_no_file "$A"; state verdict=NO_FILE file="$A"; return 1; }
+  [ -d "$DIR" ] || (umask 077; mkdir -p "$DIR")
+  dir=$(dirname "$A"); base=$(basename "$A"); ext="${base##*.}"; [ "$ext" != "$base" ] || ext=mkv
+  st=$(head -1 "$A.start" 2>/dev/null)
+  if printf '%s' "$st" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}|Z)$'; then
+    from=start; off="${st:19}"; st="${st:0:19}"
+  elif st=$(printf '%s' "$base" | grep -oE '^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}'); then
+    from=name; st="${st:0:10}T${st:11:2}:${st:14:2}:00"
+    off=$(date +%z | sed -E 's/([+-][0-9]{2})([0-9]{2})$/\1:\2/')
+  else
+    t cut_no_start "$base"; state verdict=NO_START file="$A"; return 1
+  fi
+  dur=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$A" 2>/dev/null | head -1)
+  if ! printf '%s' "$dur" | grep -qE '^[0-9]+(\.[0-9]+)?$' || awk "BEGIN{exit !($dur <= 0)}"; then
+    t does_not_open "$base" "$(size_of "$A")"; state verdict=DOES_NOT_OPEN file="$A"; return 1
+  fi
+  if [ $# -gt 0 ] && [ "$1" != - ]; then entries=$(printf '%s\n' "$@")
+  elif [ "${1:-}" = - ]; then entries=$(cat)
+  else entries=$(cat "$DIR/calendar.txt" 2>/dev/null); fi
+  # plan: "BAD<TAB>line", "NONE<TAB>n" or one "PIECE<TAB>from<TAB>to<TAB>minute<TAB>start<TAB>name"
+  # per piece, in seconds of the original; "to" is "end" on the last one (an
+  # empty field would vanish: read merges consecutive tabs).
+  plan=$(printf '%s\n' "$entries" | awk -v st="$st" -v dur="$dur" '
+    function dfc(y, m, d) { y -= (m <= 2); e = int(y / 400); yoe = y - e * 400
+      doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+      return e * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy - 719468 }
+    function civil(x,   z, e, doe, yoe, y, doy, mp, d, m, s) {
+      z = int(x / 86400) + 719468; s = x % 86400; e = int(z / 146097); doe = z - e * 146097
+      yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
+      y = yoe + e * 400; doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100))
+      mp = int((5 * doy + 2) / 153); d = doy - int((153 * mp + 2) / 5) + 1; m = mp + (mp < 10 ? 3 : -9); y += (m <= 2)
+      CMIN = sprintf("%04d-%02d-%02d_%02d-%02d", y, m, d, int(s / 3600), int(s % 3600 / 60))
+      CISO = sprintf("%04d-%02d-%02dT%02d:%02d:%02d", y, m, d, int(s / 3600), int(s % 3600 / 60), s % 60) }
+    BEGIN { dur += 0; rsec = substr(st, 18, 2) + 0
+      R = dfc(substr(st, 1, 4) + 0, substr(st, 6, 2) + 0, substr(st, 9, 2) + 0) * 86400 + substr(st, 12, 2) * 3600 + substr(st, 15, 2) * 60 + rsec; n = 0 }
+    { l = $0; sub(/^[ \t]+/, "", l); sub(/[ \t\r]+$/, "", l)
+      if (l == "" || l ~ /^#/) next
+      sub(/  +\[[a-z]+\]( .*)?$/, "", l)                  # ipsio-calendar: [source] and link
+      if (match(l, /^[0-9-]+ [0-9:]+ - /)) l = substr(l, 1, RLENGTH - 3) " " substr(l, RLENGTH + 1)
+      if (l !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-2][0-9]:[0-5][0-9] [0-2][0-9]:[0-5][0-9]( |$)/ || substr(l, 12, 2) + 0 > 23 || substr(l, 18, 2) + 0 > 23) { print "BAD\t" l; bad = 1; exit }
+      day = dfc(substr(l, 1, 4) + 0, substr(l, 6, 2) + 0, substr(l, 9, 2) + 0) * 86400
+      s = day + substr(l, 12, 2) * 3600 + substr(l, 15, 2) * 60 - R
+      e = day + substr(l, 18, 2) * 3600 + substr(l, 21, 2) * 60 - R
+      if (e <= s) e += 86400                              # crosses midnight, as in the list
+      name = substr(l, 23); sub(/^ +/, "", name)
+      if (e <= 0 || s >= dur) next                        # outside the recording
+      # insertion sort by start, then end (no asort in the Mac awk)
+      for (i = n; i > 0 && (S[i] > s || (S[i] == s && E[i] > e)); i--) { S[i+1] = S[i]; E[i+1] = E[i]; N[i+1] = N[i] }
+      S[i+1] = s; E[i+1] = e; N[i+1] = name; n++ }
+    END { if (bad) exit
+      k = 0; last = -1e18
+      for (i = 1; i <= n; i++) if (E[i] > last) { k++; KS[k] = S[i]; KE[k] = E[i]; KN[k] = N[i]; last = E[i] }
+      p = 1; F[1] = 0; PN[1] = KN[1]
+      for (i = 2; i <= k; i++) { b = (KE[i-1] > KS[i]) ? KE[i-1] : KS[i]; if (b >= dur) break; p++; F[p] = b; PN[p] = KN[i] }
+      if (p < 2) { print "NONE\t" k; exit }
+      for (i = 1; i <= p; i++) { civil(R + F[i]); printf "PIECE\t%d\t%s\t%s\t%s\t%s\n", F[i], (i < p ? sprintf("%d", F[i+1]) : "end"), CMIN, CISO, PN[i] } }')
+  case "$plan" in
+    BAD*) t cut_bad_entry "$(printf '%s' "$plan" | cut -f2-)"; state verdict=BAD_ENTRY file="$A"; return 1;;
+    NONE*|"") t cut_nothing "$base" "$(printf '%s' "$plan" | cut -f2)"; state verdict=NOTHING_TO_CUT file="$A"; return 1;;
+  esac
+  local kind ss to minute iso name title out n made="" cuts="" lines="" count=0
+  while IFS=$'\t' read -r kind ss to minute iso name; do
+    [ "$kind" = PIECE ] || continue
+    [ "$to" = end ] && to=""
+    title=$(printf '%s' "$name" | tr '\n\r\t' '   ' | sed -E 's#[/:]#-#g; s/^ +| +$//g')
+    out="$dir/$minute${title:+ $title}.$ext"; n=2
+    while [ -e "$out" ] || [ -e "$out.start" ]; do out="$dir/$minute${title:+ $title} ($n).$ext"; n=$((n+1)); done
+    # -ss/-to before -i: positions in the original's own timeline.
+    if ! ffmpeg -nostdin -hide_banner -v error -n -ss "$ss" ${to:+-to "$to"} -i "$A" -map 0 -c copy -avoid_negative_ts make_zero "$out" < /dev/null >> "$DIR/cut.log" 2>&1 || [ ! -s "$out" ]; then
+      rm -f "$out"
+      printf '%s' "$made" | while IFS= read -r m; do [ -n "$m" ] && rm -f "$m" "$m.start"; done
+      t cut_failed "$(basename "$out")"; state verdict=CUT_FAILED file="$A"; return 1
+    fi
+    printf '%s%s\n' "$iso" "$off" > "$out.start"
+    made="$made$out"$'\n'; count=$((count+1))
+    [ "$ss" = 0 ] || cuts="${cuts:+$cuts,}$ss"
+    lines="$lines$(t cut_piece "$(basename "$out")" "$(hms "$ss")" "${to:+$(hms "$to")}")"$'\n'
+  done <<< "$plan"
+  # Evidence only once every piece is written: a failed run leaves nothing.
+  printf '%s' "$made" | while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    printf '%s  %s\n' "$(sha256_of "$m")" "$(basename "$m")" > "$m.sha256"
+    chmod a-w "$m" "$m.sha256" "$m.start" 2>/dev/null
+  done
+  t cut_done "$count"
+  printf '%s' "$lines"
+  echo ""
+  t detail "$(t detail_cut "$cuts" "$from")"
+  state verdict=CUT pieces="$count" cuts="$cuts" start_from="$from" file="$A"
+}
+# hms <seconds>: H:MM:SS.
+hms() { printf '%d:%02d:%02d' $(($1 / 3600)) $(($1 % 3600 / 60)) $(($1 % 60)); }
+
 main() {
 case "$1" in
   start)
@@ -866,9 +1008,11 @@ case "$1" in
     on_alarm "$2" "${3:-$(current_file)}"
     state verdict=ALARM reason="$2" hook="$([ -n "${ON_ALARM:-}" ] && echo 1 || echo 0)"
     ;;
+  # cut <recording> [meeting...]: one file per meeting, the original untouched.
+  cut) shift; cut_rec "$@"; exit $?;;
   # signals: sends what is queued for the office panel, says what is left.
   signals) signal_drain; echo "pending $(signals_pending)"; state signals_pending="$(signals_pending)";;
-  *) echo "usage: ipsio.sh start|level|check|status|stop|test|doctor|alarm|signals|folder|title|output|device|language|mode|microphone";;
+  *) echo "usage: ipsio.sh start|level|check|status|stop|test|doctor|alarm|signals|cut|folder|title|output|device|language|mode|microphone";;
 esac
 }
 

@@ -110,6 +110,22 @@ From Terminal, the same recipe (the app only calls this script):
 
     ipsio start | stop | level | check | status | test
     ipsio-calendar            # what the calendar would record now
+    ipsio cut <file> ['YYYY-MM-DD HH:MM HH:MM Name' ...]
+
+**One recording, several meetings.** A recording that ran across
+back-to-back meetings (started by hand, or kept going) stays one file. `ipsio
+cut` writes one file per meeting next to it, `YYYY-MM-DD_HH-MM Name.mkv`,
+copied with `ffmpeg -c copy` (no re-encoding, every track), each with its own
+`.sha256` and `.start`, read-only. The original is only read: it keeps its
+name, its hash and its read-only flag. The meetings are lines in the
+`calendar.txt` format, as arguments; with none it reads `~/.ipsio/calendar.txt`,
+and `-` reads them (or `ipsio-calendar` lines) from stdin. The cut is placed
+from the recording's `.start`, to the second (without one, from the name, to
+the minute): back-to-back meetings are cut at the shared minute, an
+overlapping one takes over at the first one's end, a gap stays with the first
+meeting, and the first and last pieces keep the margins. A stream copy can
+only start on a keyframe, so a piece may begin a second or two early: nothing
+is lost at the cut. A line it does not understand refuses the whole cut.
 
 ## Calendar: recording by itself
 

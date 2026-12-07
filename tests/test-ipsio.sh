@@ -11,6 +11,8 @@
 # - a microphone delivering digital silence, or no sample at all, becomes
 #   microphone=DEAD at start, in level and at stop, without stopping the recording;
 # - stop restores the sound output and summarizes the recording from the meter;
+# - cut splits one recording per meeting at the exact second, by stream copy,
+#   leaving the original untouched, and a cut 1 s off fails the bench (#16);
 # - every text key exists in both languages.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -41,6 +43,15 @@ case " $* " in *" volumedetect "*)
 [Parsed_volumedetect_0] max_volume: -3.0 dB
 ' "$v" >&2; exit 0;;
 esac
+# Cutting (cut): one line of arguments per call in $STUB/cut-args; writes the
+# piece (the last argument) and exits. $STUB/cut_fail=N fails the Nth call.
+case " $* " in *" -c copy "*)
+  echo "$*" >> "$STUB/cut-args"
+  n=$(wc -l < "$STUB/cut-args" | tr -d ' ')
+  for a in "$@"; do out="$a"; done
+  if [ "$(cat "$STUB/cut_fail" 2>/dev/null)" = "$n" ]; then printf 'half' > "$out"; exit 1; fi
+  printf 'piece %s' "$n" > "$out"; exit 0;;
+esac
 echo "$*" > "$STUB/ffmpeg-args"
 for a in "$@"; do
   # Pure bash, no fork per argument: forks are slow on some hosts, and stop
@@ -66,7 +77,8 @@ EOF
 cat > "$BIN/ffprobe" <<'EOF'
 #!/bin/bash
 # $STUB/no_duration: a cut file, whose duration ffprobe cannot read.
-case "$*" in *format=duration*) [ -f "$STUB/no_duration" ] || echo 12.5;; *codec_name*) echo codec_name=aac;; esac
+# $STUB/duration: the length of the file being cut (12.5 s otherwise).
+case "$*" in *format=duration*) [ -f "$STUB/no_duration" ] || cat "$STUB/duration" 2>/dev/null || echo 12.5;; *codec_name*) echo codec_name=aac;; esac
 EOF
 cat > "$BIN/SwitchAudioSource" <<'EOF'
 #!/bin/bash
@@ -552,6 +564,98 @@ lacks "Ipsio's own recorder is not another recorder" "$(run doctor)" "other_reco
 run stop >/dev/null
 scenario; touch "$STUB/no_permission"
 has "warnings ride along an incomplete setup" "$(run doctor)" "missing=permission ok=dir,ffmpeg,blackhole,screen,switchaudio,device,folder,disk calendar=none warn=autologin"
+
+# --------------------------------------------------------------------- cut ---
+# #16: one recording across back-to-back meetings becomes one file per
+# meeting. The ffmpeg double writes down its arguments, so the bench proves the
+# exact second of every cut, that nothing is re-encoded (-c copy, every track),
+# that the original stays as it was, and, on a copy of the script whose cut is
+# 1 s off, that it notices.
+REC_DIR="$ROOT/home/Movies/Ipsio"
+# cut_setup [start|name]: a saved recording, hashed and read-only, that started
+# at 08:58:13 and lasted 2h30 (9000 s). "name": no .start, only the name.
+cut_setup() {
+  scenario; mkdir -p "$REC_DIR"; echo 9000.000000 > "$STUB/duration"
+  O="$REC_DIR/2026-10-07_08-58 Rec.mkv"; printf 'original' > "$O"
+  [ "${1:-start}" = start ] && echo "2026-10-07T08:58:13-03:00" > "$O.start"
+  printf '%s  %s\n' "$(openssl dgst -sha256 -r "$O" | awk '{print $1}')" "$(basename "$O")" > "$O.sha256"
+  chmod a-w "$O" "$O.sha256"; [ -e "$O.start" ] && chmod a-w "$O.start"
+  OSUM=$(cat "$O.sha256")
+}
+sha_check() { (cd "$(dirname "$1")" && if command -v shasum >/dev/null 2>&1; then shasum -a 256 -c "$(basename "$1").sha256"; else sha256sum -c "$(basename "$1").sha256"; fi >/dev/null 2>&1); }
+writable() { [ -n "$(find "$1" -perm /222 2>/dev/null)" ]; }
+M1="2026-10-07 09:00 10:00 Alpha"; M2="2026-10-07 10:00 11:00 Beta: a/b"; M3="2026-10-07 11:00 11:30 Gamma"
+CUT1="-nostdin -hide_banner -v error -n -ss 0 -to 3707 -i $REC_DIR/2026-10-07_08-58 Rec.mkv -map 0 -c copy -avoid_negative_ts make_zero $REC_DIR/2026-10-07_08-58 Alpha.mkv"
+CUT2="-nostdin -hide_banner -v error -n -ss 3707 -to 7307 -i $REC_DIR/2026-10-07_08-58 Rec.mkv -map 0 -c copy -avoid_negative_ts make_zero $REC_DIR/2026-10-07_10-00 Beta- a-b.mkv"
+CUT3="-nostdin -hide_banner -v error -n -ss 7307 -i $REC_DIR/2026-10-07_08-58 Rec.mkv -map 0 -c copy -avoid_negative_ts make_zero $REC_DIR/2026-10-07_11-00 Gamma.mkv"
+
+cut_setup
+S=$(run_args cut "$O" "$M1" "$M2" "$M3")
+has "cut: three back-to-back meetings, three files" "$S" "#state verdict=CUT pieces=3 cuts=3707,7307 start_from=start"
+has "cut: the verdict is in words first" "$(printf '%s\n' "$S" | head -1)" "CORTADO EM 3 ARQUIVOS"
+same "cut: the first piece is 0 to 10:00:00 = 3707 s of a recording started at 08:58:13" "$(sed -n 1p "$STUB/cut-args")" "$CUT1"
+same "cut: the second piece is 3707 to 7307 s (10:00 to 11:00)" "$(sed -n 2p "$STUB/cut-args")" "$CUT2"
+same "cut: the last piece runs from 7307 s to the end" "$(sed -n 3p "$STUB/cut-args")" "$CUT3"
+same "cut: every piece is a stream copy of every track, nothing re-encoded" "$(grep -c -- ' -map 0 -c copy ' "$STUB/cut-args")" "3"
+lacks "cut: no encoder is ever named" "$(cat "$STUB/cut-args")" "-c:"
+same "cut: each piece starts on its own wall clock (.start)" "$(cat "$REC_DIR/2026-10-07_08-58 Alpha.mkv.start" "$REC_DIR/2026-10-07_10-00 Beta- a-b.mkv.start" "$REC_DIR/2026-10-07_11-00 Gamma.mkv.start" 2>&1 | tr '\n' ' ')" "2026-10-07T08:58:13-03:00 2026-10-07T10:00:00-03:00 2026-10-07T11:00:00-03:00 "
+P2="$REC_DIR/2026-10-07_10-00 Beta- a-b.mkv"
+sha_check "$P2" && ok "cut: each piece has a .sha256 that checks" || fail "cut: each piece has a .sha256 that checks" "$(cat "$P2.sha256" 2>&1)"
+writable "$P2" || writable "$P2.sha256" || writable "$P2.start" && fail "cut: each piece, its hash and its start are read-only" "$(ls -l "$P2"*)" || ok "cut: each piece, its hash and its start are read-only"
+same "cut: the original keeps its content" "$(cat "$O")" "original"
+same "cut: the original keeps its .sha256" "$(cat "$O.sha256")" "$OSUM"
+sha_check "$O" && ok "cut: the original's hash still checks" || fail "cut: the original's hash still checks"
+same "cut: the original keeps its .start" "$(cat "$O.start")" "2026-10-07T08:58:13-03:00"
+writable "$O" && fail "cut: the original stays read-only" "$(ls -l "$O")" || ok "cut: the original stays read-only"
+same "cut: the original's name is kept" "$(ls "$REC_DIR" | grep -c '^2026-10-07_08-58 Rec.mkv$')" "1"
+
+# The mutant the issue asks for: the same script, its cut 1 s off. The bench
+# must see it, or it is blind to the very error a cut can make.
+MUT="$ROOT/ipsio-cut-1s.sh"
+if grep -qF '+ rsec;' "$SCRIPT"; then
+  sed 's/+ rsec;/+ rsec + 1;/' "$SCRIPT" > "$MUT"
+  cut_setup
+  env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" STUB="$STUB" TMPDIR="$ROOT" bash "$MUT" cut "$O" "$M1" "$M2" "$M3" >/dev/null 2>&1
+  if [ "$(sed -n 1p "$STUB/cut-args")" = "$CUT1" ] || [ "$(sed -n 2p "$STUB/cut-args")" = "$CUT2" ]; then fail "cut: a cut 1 s off fails the bench" "$(cat "$STUB/cut-args")"
+  elif [ -s "$STUB/cut-args" ]; then ok "cut: a cut 1 s off fails the bench"
+  else fail "cut: a cut 1 s off fails the bench" "the mutant did not cut at all"; fi
+else
+  fail "cut: a cut 1 s off fails the bench" "the snippet '+ rsec;' is no longer in ipsio.sh"
+fi
+
+# No .start: the start comes from the name, to the minute (08:58:00).
+cut_setup name
+has "cut: without a .start, the name gives the start" "$(run_args cut "$O" "$M1" "$M2" "$M3")" "pieces=3 cuts=3720,7320 start_from=name"
+# Overlap: the second meeting takes over at the first one's end, as the
+# calendar does; a meeting inside another is no cut; one after the end is ignored.
+cut_setup
+has "cut: an overlapping meeting takes over at the first one's end" \
+  "$(run_args cut "$O" "2026-10-07 09:00 10:15 A" "2026-10-07 10:00 11:00 B" "2026-10-07 10:20 10:40 Inside" "2026-10-07 13:00 14:00 Later")" "pieces=2 cuts=4607 "
+cut_setup
+has "cut: a gap between meetings stays with the first one" "$(run_args cut "$O" "2026-10-07 09:00 09:50 A" "2026-10-07 10:10 11:00 B")" "pieces=2 cuts=4307 "
+# Lines as ipsio-calendar prints them, from stdin; and calendar.txt by default.
+cut_setup
+has "cut: reads ipsio-calendar lines from stdin" "$(printf '2026-10-07 09:00 - 10:00  Alpha  [list]\n2026-10-07 10:00 - 11:00  Beta  [ics]  https://meet.example/x\n' | run_args cut "$O" -)" "pieces=2 cuts=3707 "
+same "cut: the name comes from the calendar line, not its source" "$(ls "$REC_DIR" | grep -c '^2026-10-07_10-00 Beta.mkv$')" "1"
+cut_setup; printf '# comment\n%s\n%s\n' "$M1" "$M2" > "$ROOT/home/.ipsio/calendar.txt"
+has "cut: with no meetings given it reads calendar.txt" "$(run_args cut "$O")" "pieces=2 cuts=3707 "
+# Refusals cut nothing.
+cut_setup
+has "cut: a line not understood refuses the whole cut" "$(run_args cut "$O" "$M1" "tomorrow 9h Beta")" "verdict=BAD_ENTRY"
+[ -e "$STUB/cut-args" ] && fail "cut: a refused cut runs no ffmpeg" || ok "cut: a refused cut runs no ffmpeg"
+has "cut: one meeting is nothing to cut" "$(run_args cut "$O" "$M1" "2026-10-08 10:00 11:00 Next day")" "verdict=NOTHING_TO_CUT"
+has "cut: a missing file" "$(run_args cut "$REC_DIR/none.mkv" "$M1" "$M2")" "verdict=NO_FILE"
+printf 'x' > "$REC_DIR/screen.mkv"
+has "cut: no .start and no date in the name refuses" "$(run_args cut "$REC_DIR/screen.mkv" "$M1" "$M2")" "verdict=NO_START"
+touch "$STUB/no_duration"
+has "cut: a file with no duration refuses" "$(run_args cut "$O" "$M1" "$M2")" "verdict=DOES_NOT_OPEN"
+# ffmpeg failing on the second piece: no piece is left, the original is intact.
+cut_setup; echo 2 > "$STUB/cut_fail"
+has "cut: a failing ffmpeg is a failed cut" "$(run_args cut "$O" "$M1" "$M2" "$M3")" "verdict=CUT_FAILED"
+same "cut: a failed cut leaves only the original" "$(ls "$REC_DIR" | tr '\n' '|')" "2026-10-07_08-58 Rec.mkv|2026-10-07_08-58 Rec.mkv.sha256|2026-10-07_08-58 Rec.mkv.start|"
+sha_check "$O" && ok "cut: a failed cut leaves the original's hash checking" || fail "cut: a failed cut leaves the original's hash checking"
+cut_setup; conf "UI_LANGUAGE='en'"
+has "cut speaks English too" "$(run_args cut "$O" "$M1" "$M2")" "CUT INTO 2 FILES"
 
 # ---------------------------------------------------------- pure functions ---
 # shellcheck source=/dev/null

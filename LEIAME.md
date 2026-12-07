@@ -107,6 +107,22 @@ Pelo Terminal, a mesma receita (o app só chama este script):
 
     ipsio start | stop | level | check | status | test
     ipsio-calendar            # o que a agenda gravaria agora
+    ipsio cut <arquivo> ['AAAA-MM-DD HH:MM HH:MM Nome' ...]
+
+**Uma gravação, várias reuniões.** Uma gravação que atravessou reuniões
+seguidas (começada à mão, ou deixada correr) fica um arquivo só. O `ipsio
+cut` escreve um arquivo por reunião ao lado dela, `AAAA-MM-DD_HH-MM Nome.mkv`,
+copiado com `ffmpeg -c copy` (sem recodificar, todas as faixas), cada um com
+o seu `.sha256` e `.start`, só leitura. O original só é lido: mantém o nome, o
+hash e a proteção contra escrita. As reuniões são linhas no formato do
+`calendar.txt`, como argumentos; sem nenhuma, lê o `~/.ipsio/calendar.txt`, e
+`-` lê da entrada padrão (linhas do `ipsio-calendar` também servem). O corte
+sai do `.start` da gravação, no segundo (sem ele, do nome, no minuto):
+reuniões coladas são cortadas no minuto em comum, uma sobreposta assume no fim
+da primeira, um intervalo fica com a primeira reunião, e o primeiro e o último
+pedaço guardam as margens. Uma cópia sem recodificar só começa num quadro-chave,
+então um pedaço pode começar um ou dois segundos antes: nada se perde no
+corte. Uma linha que ele não entende recusa o corte inteiro.
 
 ## Agenda: gravar sozinho
 
