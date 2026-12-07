@@ -217,6 +217,7 @@ Mac e a agenda estiverem no mesmo fuso.
 | `OPEN_LINK_BEFORE_MIN` | `1` | quantos minutos antes do início o link abre |
 | `OPEN_BROWSER` | `Google Chrome` | o navegador do `OPEN_LINK`, um Chromium (`Microsoft Edge`, `Brave Browser`) |
 | `POST_RECORDING` | vazio | comando rodado depois de cada gravação salva, com o `.mkv` em `$1` (veja abaixo) |
+| `TRANSCRIBE_COMMAND` | vazio | o motor do `transcribe.sh`: recebe uma faixa em `$1`, imprime o texto dela (veja abaixo) |
 | `ON_ALARM` | vazio | comando rodado quando um alarme dispara, com o motivo em `$1` e a gravação em `$2` (veja abaixo) |
 | `PROJETOS_SINAL_*` | vazio | reportar cada gravação a um painel de escritório (veja abaixo) |
 
@@ -233,7 +234,36 @@ outra vez), e o trecho de 10 s do **Testar agora** nunca é. O arquivo cortado,
 cuja duração o ffprobe não lê (**ARQUIVO NÃO ABRE**), também ganha o `.sha256`
 e vai para o `POST_RECORDING`: é o que mais precisa de prova.
 
-    POST_RECORDING='~/bin/transcrever.sh'
+    POST_RECORDING='~/bin/copiar-para-backup.sh'
+
+### Transcrição (opcional)
+
+O `transcribe.sh`, instalado ao lado do `ipsio.sh` no app, é um transcritor
+para o gancho:
+
+    POST_RECORDING='bash ~/Applications/Ipsio.app/Contents/Resources/transcribe.sh'
+    TRANSCRIBE_COMMAND='~/bin/whisper-faixa.sh'
+
+Ele transcreve cada lado na sua própria faixa, nunca a mistura (na mistura,
+duas pessoas falando juntas viram uma frase só): numa reunião, a faixa 2 (o
+computador: os outros) e a faixa 3 (o microfone: você); numa aula, a faixa 1.
+Cada faixa sai com `ffmpeg -map 0:a:N -c copy` (sem recodificar) para uma
+pasta de trabalho privada e vai para o `TRANSCRIBE_COMMAND` em `$1` (áudio
+Matroska, `.mka`); o comando imprime o texto. O resultado fica ao lado do
+vídeo, `<nome>.transcript.md`, uma seção por lado. Se um lado falha ou volta
+vazio, nenhuma transcrição é escrita (um lado só pareceria que só os outros,
+ou só você, falaram), o `post-recording.log` diz qual lado falta, e ele sai
+com 1. O original só é lido. O motor é seu: o Ipsio não manda áudio para
+lugar nenhum; um Whisper local, por exemplo:
+
+    #!/bin/bash
+    # ~/bin/whisper-faixa.sh: uma faixa entra, o texto dela sai (whisper.cpp)
+    w="$1.wav"; trap 'rm -f "$w"' EXIT
+    ffmpeg -nostdin -v error -i "$1" -ar 16000 -ac 1 "$w" &&
+      whisper-cli -m ~/models/ggml-large-v3-turbo.bin -l pt -nt -np -f "$w"
+
+Com um painel configurado (abaixo), uma transcrição completa vira
+`reuniao_transcrita`.
 
 ### Quando um alarme dispara
 
@@ -261,8 +291,10 @@ mão, para testar.
 
 Opcional, para um escritório que tem um painel com a rota `/projetos/sinal`.
 Depois do `.sha256` e antes do `POST_RECORDING`, cada gravação salva vira duas
-medidas (`tipo=operacao`): `reuniao_gravada` (1) e `minutos_gravados`. Ainda
-não há `reuniao_transcrita`, porque o Ipsio não transcreve.
+medidas (`tipo=operacao`): `reuniao_gravada` (1) e `minutos_gravados`. Uma
+terceira, `reuniao_transcrita` (1), vem do `transcribe.sh` quando todos os
+lados da gravação foram transcritos, com o mesmo `ref`: só o evento, nunca o
+texto, que não tem campo no sinal.
 
 | Chave (conf ou ambiente) | O que é |
 |---|---|
@@ -318,7 +350,8 @@ e ligue de novo.
 
 ## Depois
 
-Transcrição com quem falou o quê (usando as faixas separadas) e faxina de
+A transcrição por faixa existe (`transcribe.sh`, acima). Separar os outros
+entre várias pessoas, tirar o eco do alto-falante da sua faixa e a faxina de
 disco (apagar o vídeo depois de N dias, guardando áudio e transcrição) estão
 desenhadas em [`docs/DESIGN.md`](docs/DESIGN.md), ainda sem código.
 

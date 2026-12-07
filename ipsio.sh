@@ -402,9 +402,11 @@ on_alarm() {
 # Optional: after each saved recording, one line per measure goes to the
 # panel of the office that runs Ipsio (POST <PROJETOS_SINAL_URL>/projetos/sinal,
 # header X-Projetos-Secret). Three measures, tipo=operacao:
-#   reuniao_gravada  = 1 per saved recording;
-#   minutos_gravados = its length in minutes (from the ffprobe that stop ran).
-# No reuniao_transcrita: Ipsio does not transcribe (docs/DESIGN.md).
+#   reuniao_gravada    = 1 per saved recording;
+#   minutos_gravados   = its length in minutes (from the ffprobe that stop ran);
+#   reuniao_transcrita = 1 when transcribe.sh (the optional POST_RECORDING
+#                        transcriber, #15) got the text of every side. Only the
+#                        event: the transcript has no field here and never leaves.
 #
 # What never leaves: the file name, the title, the folder. The title carries
 # the meeting name, and a meeting name may carry a person's name. The only
@@ -483,14 +485,13 @@ signal_enqueue() {
 }
 # signal_recording <file> <hex sha> <duration in seconds> <mode>: the measures
 # of one saved recording, queued and then drained.
-signal_recording() {
-  local name mode alvo meta cnj salted min
-  if [ "${PROJETOS_SINAL_DESLIGADO:-}" = 1 ]; then signal_log "off (PROJETOS_SINAL_DESLIGADO=1): nothing queued"; return 0; fi
-  [ -n "$2" ] || { signal_log "not queued: no hash"; return 1; }
-  name=$(basename "$1")
-  mode="${4:-class}"; if [ "$mode" = meeting ]; then alvo=reuniao; else alvo=aula; fi
+# signal_target <file name> <mode>: sets alvo and meta for a recording's
+# measures (every measure of one recording carries the same ones).
+signal_target() {
+  local cnj salted mode="$2"
+  if [ "$mode" = meeting ]; then alvo=reuniao; else alvo=aula; fi
   meta="{\"modo\":\"$mode\"}"
-  cnj=$(cnj_in "$name")
+  cnj=$(cnj_in "$1")
   if [ -n "$cnj" ]; then
     if [ -n "${PROJETOS_SINAL_SAL:-}" ]; then
       salted=$(printf '%s%s' "$PROJETOS_SINAL_SAL" "$cnj" | sha256_of -)
@@ -499,9 +500,30 @@ signal_recording() {
       signal_log "no caso_hash: the name has a lawsuit number but PROJETOS_SINAL_SAL is not set"
     fi
   fi
+}
+signal_recording() {
+  local name alvo meta min
+  if [ "${PROJETOS_SINAL_DESLIGADO:-}" = 1 ]; then signal_log "off (PROJETOS_SINAL_DESLIGADO=1): nothing queued"; return 0; fi
+  [ -n "$2" ] || { signal_log "not queued: no hash"; return 1; }
+  name=$(basename "$1")
+  signal_target "$name" "${4:-class}"
   signal_enqueue "$2" reuniao_gravada 1 "$alvo" "$meta" "$name"
   min=$(awk -v d="${3:-}" 'BEGIN { if (d + 0 > 0) printf "%.1f", d / 60 }')
   if [ -n "$min" ]; then signal_enqueue "$2" minutos_gravados "$min" "$alvo" "$meta" "$name"; else signal_log "no minutos_gravados: no duration"; fi
+  signal_drain
+}
+# signal_transcribed <file> <hex sha> <mode>: reuniao_transcrita (1), queued
+# and drained, for a recording whose every side was transcribed. Called by
+# transcribe.sh, never by stop. The same ref, alvo and meta as the recording's
+# reuniao_gravada, so the panel pairs them. It takes no text: the transcript,
+# like the title and the file name, has no way into the signal.
+signal_transcribed() {
+  local name alvo meta
+  if [ "${PROJETOS_SINAL_DESLIGADO:-}" = 1 ]; then signal_log "off (PROJETOS_SINAL_DESLIGADO=1): reuniao_transcrita not queued"; return 0; fi
+  [ -n "$2" ] || { signal_log "not queued: no hash"; return 1; }
+  name=$(basename "$1")
+  signal_target "$name" "${3:-class}"
+  signal_enqueue "$2" reuniao_transcrita 1 "$alvo" "$meta" "$name"
   signal_drain
 }
 # signal_drain: sends what is queued. Prints nothing; the log says it all.

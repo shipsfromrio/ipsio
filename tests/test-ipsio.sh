@@ -16,6 +16,9 @@
 # - open-link closes old meeting tabs back to front before opening the link in
 #   a new window, opens nothing when OPEN_LINK is off, and a copy of the script
 #   that closes front to back, or ignores the switch, fails the bench (#20);
+# - transcribe.sh, run by the POST_RECORDING hook, transcribes each side on its
+#   own track, writes nothing when a side is missing (and a copy that would
+#   fails the bench), and signals reuniao_transcrita without the text (#15);
 # - every text key exists in both languages.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -45,6 +48,13 @@ case " $* " in *" volumedetect "*)
   printf '[Parsed_volumedetect_0] mean_volume: %s dB
 [Parsed_volumedetect_0] max_volume: -3.0 dB
 ' "$v" >&2; exit 0;;
+esac
+# Taking one audio track out (transcribe.sh): one line of arguments per call in
+# $STUB/extract-args; the output holds "track N", N being the track taken.
+case " $* " in *" -map 0:a:"*" -c copy "*)
+  echo "$*" >> "$STUB/extract-args"
+  for a in "$@"; do out="$a"; done
+  printf 'track %s' "$(printf '%s\n' "$*" | sed -E 's/.*-map 0:a:([0-9]+).*/\1/')" > "$out"; exit 0;;
 esac
 # Cutting (cut): one line of arguments per call in $STUB/cut-args; writes the
 # piece (the last argument) and exits. $STUB/cut_fail=N fails the Nth call.
@@ -81,6 +91,8 @@ cat > "$BIN/ffprobe" <<'EOF'
 #!/bin/bash
 # $STUB/no_duration: a cut file, whose duration ffprobe cannot read.
 # $STUB/duration: the length of the file being cut (12.5 s otherwise).
+# $STUB/audio_tracks: how many audio tracks the file has (3, a meeting, otherwise).
+case "$*" in *"-select_streams a -show_entries stream=index"*) n=$(cat "$STUB/audio_tracks" 2>/dev/null || echo 3); i=0; while [ "$i" -lt "$n" ]; do echo "$i"; i=$((i+1)); done; exit 0;; esac
 case "$*" in *format=duration*) [ -f "$STUB/no_duration" ] || cat "$STUB/duration" 2>/dev/null || echo 12.5;; *codec_name*) echo codec_name=aac;; esac
 EOF
 cat > "$BIN/SwitchAudioSource" <<'EOF'
@@ -740,6 +752,100 @@ if grep -qF 'if [ "${OPEN_LINK:-0}" != 1 ]; then' "$SCRIPT"; then
 else
   fail "open-link: opening with the switch off fails the bench" "the OPEN_LINK switch is no longer in ipsio.sh"
 fi
+
+# ------------------------------------------------------------- transcribe ---
+# #15: transcribe.sh, from the POST_RECORDING hook, takes each side out of its
+# own track (ffmpeg -map 0:a:N -c copy: meeting 0:a:1 = the others, 0:a:2 =
+# you; class 0:a:0) and hands it to the engine (TRANSCRIBE_COMMAND, a double
+# here that answers "spoken words zqxw on track N"). A transcript missing a side
+# is never written, and the panel signal gets the event, never the text.
+TRANSCRIBER="$HERE/../transcribe.sh"
+cat > "$ROOT/engine.sh" <<'EOF2'
+#!/bin/bash
+# Engine double: $STUB/engine_fail or $STUB/engine_empty name the track
+# ("track 2") it fails on or answers nothing for.
+c=$(cat "$1"); echo "$c" >> "$STUB/engine-log"
+[ "$(cat "$STUB/engine_fail" 2>/dev/null)" = "$c" ] && exit 3
+[ "$(cat "$STUB/engine_empty" 2>/dev/null)" = "$c" ] && exit 0
+echo "spoken words zqxw on $c"
+EOF2
+chmod +x "$ROOT/engine.sh"
+# tr_setup: a saved meeting recording, hashed and read-only, and a conf with the
+# engine and a panel (the curl double keeps every body in $STUB/bodies).
+tr_setup() {
+  scenario; mkdir -p "$REC_DIR"
+  conf "TRANSCRIBE_COMMAND='$ROOT/engine.sh'" "PROJETOS_SINAL_URL='http://panel.invalid'" "PROJETOS_SINAL_SECRET='s3cr3t'"
+  TF="$REC_DIR/2026-10-07_09-00 Zqxwv Meeting.mkv"; TT="$REC_DIR/2026-10-07_09-00 Zqxwv Meeting.transcript.md"
+  printf 'recording' > "$TF"
+  printf '%s  %s\n' "$(openssl dgst -sha256 -r "$TF" | awk '{print $1}')" "$(basename "$TF")" > "$TF.sha256"
+  chmod a-w "$TF" "$TF.sha256"; TSUM=$(awk '{print $1}' "$TF.sha256")
+}
+tr_run() { env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" STUB="$STUB" TMPDIR="$ROOT" IPSIO_SCRIPT="$SCRIPT" bash "${2:-$TRANSCRIBER}" "$1" 2>&1; }
+OTHERS_PT="## Os outros (som do computador, faixa 2)"; ME_PT="## Você (microfone, faixa 3)"
+
+tr_setup
+S=$(tr_run "$TF")
+has "transcribe: a meeting is transcribed, both sides" "$S" "#state verdict=TRANSCRIBED mode=meeting sides=2"
+same "transcribe: each side is its own track, copied (0:a:1 the others, 0:a:2 you), never the mix" \
+  "$(sed -E 's/.*(-map 0:a:[0-9]+ -c copy).*/\1/' "$STUB/extract-args" | tr '\n' '|')" "-map 0:a:1 -c copy|-map 0:a:2 -c copy|"
+same "transcribe: the engine runs once per side" "$(tr '\n' '|' < "$STUB/engine-log")" "track 1|track 2|"
+T=$(cat "$TT" 2>/dev/null)
+has "transcribe: the others' side, from track 2" "$T" "$OTHERS_PT
+
+spoken words zqxw on track 1"
+has "transcribe: your side, from track 3" "$T" "$ME_PT
+
+spoken words zqxw on track 2"
+B=$(cat "$STUB/bodies" 2>/dev/null)
+has "transcribe: the panel gets reuniao_transcrita" "$B" '"metrica":"reuniao_transcrita","valor":1,'
+has "transcribe: with the recording's own ref and idempotencia" "$B" "\"idempotencia\":\"ipsio:reuniao_transcrita:$TSUM\""
+has "transcribe: a meeting is alvo reuniao" "$B" '"alvo":"reuniao"'
+lacks "transcribe: the transcript text never goes in the signal" "$B" "zqxw"
+lacks "transcribe: the title never goes in the signal" "$B" "Zqxwv"
+same "transcribe: the original is untouched" "$(cat "$TF")" "recording"
+[ -n "$(find "$TF" -perm /222 2>/dev/null)" ] && fail "transcribe: the original stays read-only" || ok "transcribe: the original stays read-only"
+same "transcribe: the work folder is cleaned up" "$(find "$ROOT/home/.ipsio" -name 'transcribe.*' | wc -l | tr -d ' ')" "0"
+# One side missing: the engine fails on yours, or answers nothing for theirs.
+tr_setup; echo "track 2" > "$STUB/engine_fail"
+has "transcribe: your side failing leaves it incomplete" "$(tr_run "$TF")" "#state verdict=TRANSCRIPT_INCOMPLETE mode=meeting missing=me sides=1"
+[ -e "$TT" ] && fail "transcribe: no transcript is written without your side" "$(cat "$TT")" || ok "transcribe: no transcript is written without your side"
+lacks "transcribe: an incomplete transcript is not signalled" "$(cat "$STUB/bodies" 2>/dev/null)" "reuniao_transcrita"
+tr_setup; echo "track 1" > "$STUB/engine_empty"
+has "transcribe: no text for the others leaves it incomplete" "$(tr_run "$TF")" "missing=others"
+[ -e "$TT" ] && fail "transcribe: no transcript is written without the others' side" || ok "transcribe: no transcript is written without the others' side"
+# The mutant the issue asks for: a transcriber that writes what it has even
+# with a side missing must fail the bench.
+MUT="$ROOT/transcribe-one-side.sh"
+if grep -qF 'if [ -n "$missing" ]; then' "$TRANSCRIBER"; then
+  sed 's/if \[ -n "\$missing" \]; then/if false; then/' "$TRANSCRIBER" > "$MUT"
+  tr_setup; echo "track 2" > "$STUB/engine_fail"; tr_run "$TF" "$MUT" >/dev/null
+  if [ -e "$TT" ]; then ok "transcribe: a transcript missing one side fails the bench"
+  else fail "transcribe: a transcript missing one side fails the bench" "the mutant wrote: $(cat "$TT" 2>/dev/null | tr '\n' '|')"; fi
+else
+  fail "transcribe: a transcript missing one side fails the bench" "the snippet 'if [ -n \"\$missing\" ]; then' is no longer in transcribe.sh"
+fi
+# Class: one track, the computer, alvo aula.
+tr_setup; echo 1 > "$STUB/audio_tracks"; conf "TRANSCRIBE_COMMAND='$ROOT/engine.sh'" "PROJETOS_SINAL_URL='http://panel.invalid'" "PROJETOS_SINAL_SECRET='s3cr3t'" "UI_LANGUAGE='en'"
+has "transcribe: a class has one side, the computer" "$(tr_run "$TF")" "verdict=TRANSCRIBED mode=class sides=1"
+has "transcribe: from track 0:a:0" "$(cat "$STUB/extract-args")" "-map 0:a:0 -c copy"
+has "transcribe: headings in English too" "$(cat "$TT")" "## Computer sound (track 1)"
+has "transcribe: a class is alvo aula" "$(cat "$STUB/bodies")" '"alvo":"aula"'
+# Refusals.
+tr_setup; echo 2 > "$STUB/audio_tracks"
+has "transcribe: a layout Ipsio does not record is refused" "$(tr_run "$TF")" "verdict=UNKNOWN_TRACKS tracks=2"
+tr_setup; conf
+has "transcribe: without TRANSCRIBE_COMMAND nothing runs" "$(tr_run "$TF")" "verdict=NO_ENGINE"
+[ -e "$STUB/extract-args" ] && fail "transcribe: without an engine no track is taken out" || ok "transcribe: without an engine no track is taken out"
+tr_setup; conf "TRANSCRIBE_COMMAND='$ROOT/engine.sh'" "PROJETOS_SINAL_DESLIGADO='1'"
+has "transcribe: the panel's kill switch does not stop the transcript" "$(tr_run "$TF")" "verdict=TRANSCRIBED"
+[ -e "$STUB/bodies" ] && fail "transcribe: the kill switch sends nothing" || ok "transcribe: the kill switch sends nothing"
+# Through the hook: a meeting recorded and stopped is transcribed by itself.
+scenario; conf "MODE='meeting'" "TRANSCRIBE_COMMAND='$ROOT/engine.sh'" "POST_RECORDING='bash $TRANSCRIBER'"
+run start >/dev/null; S=$(run stop)
+F=$(printf '%s\n' "$S" | sed -n 's/^#state .* file=//p')
+for _ in $(seq 1 40); do [ -e "${F%.*}.transcript.md" ] && break; sleep 0.5; done
+has "transcribe: the POST_RECORDING hook transcribes each saved meeting" "$(cat "${F%.*}.transcript.md" 2>/dev/null)" "$ME_PT"
+has "transcribe: its run goes to the hook's log" "$(cat "$ROOT/home/.ipsio/post-recording.log" 2>/dev/null)" "verdict=TRANSCRIBED"
 
 # ---------------------------------------------------------- pure functions ---
 # shellcheck source=/dev/null
