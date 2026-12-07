@@ -165,7 +165,8 @@ numera as abas pela posição, e fechar a aba 2 primeiro faria a aba 3 virar a
 segunda abre (alguém pode ter entrado antes). Só link de reunião abre; cada
 reunião abre uma vez, e nunca depois de passados outros tantos minutos do início. Na
 primeira vez, o macOS pede para deixar o Ipsio controlar o navegador
-(Automação).
+(Automação). Um link que o navegador não abre dá alerta e o alarme
+`open_failed` (abaixo).
 
 Fontes (pode usar mais de uma; nenhuma credencial fica no código):
 
@@ -279,6 +280,7 @@ e a gravação em andamento em `$2`; é por aqui que entra um aviso no celular.
 | `not_started` | uma reunião da agenda não começou a gravar (falta permissão, ou o início recusou); `$2` é o início da reunião, `2026-10-07_08-58` |
 | `missed` | uma reunião da agenda passou com o app fora (Mac desligado, reiniciando ou sem ninguém logado); `$2` é o início da reunião |
 | `preflight` | 15 minutos antes de uma reunião da agenda, algo que recusaria ou cortaria a gravação; `$2` é o início da reunião |
+| `open_failed` | com `OPEN_LINK=1`, o navegador não abriu o link de uma reunião da agenda; `$2` é o início da reunião |
 
 Roda em segundo plano, com a saída e o código de saída em
 `~/.ipsio/alarm.log`; um comando que falha não muda nada na gravação. Sem

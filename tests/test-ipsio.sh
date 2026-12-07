@@ -355,6 +355,19 @@ same "a meeting that did not start reaches the hook" "$(cat "$ROOT/alarm-arg" 2>
 rm -f "$ROOT/alarm-arg"; run_args alarm preflight 2026-10-07_19-00 >/dev/null
 for _ in $(seq 1 40); do [ -e "$ROOT/alarm-arg" ] && break; sleep 0.5; done
 same "a red preflight reaches the hook with the meeting start" "$(cat "$ROOT/alarm-arg" 2>/dev/null)" "preflight|2026-10-07_19-00"
+# #18: with OPEN_LINK=1, a meeting link the browser did not open, with its start.
+rm -f "$ROOT/alarm-arg"; S=$(run_args alarm open_failed 2026-10-07_14-00)
+has "a link that did not open is an alarm" "$S" "verdict=ALARM reason=open_failed hook=1"
+for _ in $(seq 1 40); do [ -e "$ROOT/alarm-arg" ] && break; sleep 0.5; done
+same "a link that did not open reaches the hook with the meeting start" "$(cat "$ROOT/alarm-arg" 2>/dev/null)" "open_failed|2026-10-07_14-00"
+# The mutant: a copy of the script without the reason must fail the case above.
+if grep -qF '|preflight|open_failed) ;;' "$SCRIPT"; then
+  sed 's/|preflight|open_failed) ;;/|preflight) ;;/' "$SCRIPT" > "$ROOT/ipsio-alarm-mutant.sh"
+  S=$(env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" STUB="$STUB" TMPDIR="$ROOT" bash "$ROOT/ipsio-alarm-mutant.sh" alarm open_failed 2026-10-07_14-00 2>&1)
+  case "$S" in *"verdict=ALARM reason=open_failed"*) fail "alarm: a script without open_failed fails the bench" "$S";; *) ok "alarm: a script without open_failed fails the bench";; esac
+else
+  fail "alarm: a script without open_failed fails the bench" "the reason list '|preflight|open_failed) ;;' is no longer in ipsio.sh"
+fi
 has "an unknown alarm is refused" "$(run_args alarm nonsense)" "verdict=BAD_ALARM"
 scenario; conf "ON_ALARM='false'"
 run_args alarm microphone >/dev/null
@@ -901,7 +914,7 @@ grep -qF 'let alarm = verdict == "NO_SOUND" && silentSeconds >= silenceThreshold
 grep -qF 'let micAlarm = meeting && micSilence >= silenceThreshold' "$APP" && ok "the microphone alarm fires at the threshold" || fail "the microphone alarm fires at the threshold"
 HOOKS=$(awk '/func [A-Za-z]+\(/{ match($0, /func [A-Za-z]+/); f=substr($0, RSTART+5, RLENGTH-5) }
   /hookAlarm\("/{ match($0, /hookAlarm\("[a-z_]+"/); print f ":" substr($0, RSTART+11, RLENGTH-12) }' "$APP" | tr '\n' ' ')
-same "ON_ALARM is called by the watcher and by each level alarm" "$HOOKS" "tick:died applyLevel:silence applyLevel:microphone reportMissed:missed startCalendar:not_started startCalendar:not_started preflightCalendar:preflight "
+same "ON_ALARM is called by the watcher, each level alarm and the calendar" "$HOOKS" "tick:died applyLevel:silence applyLevel:microphone reportMissed:missed startCalendar:not_started startCalendar:not_started preflightCalendar:preflight openLinkCalendar:open_failed "
 # #9: the preflight runs on the tick right after the calendar decision, and
 # the doctor it runs is in the mode the calendar records in.
 grep -A1 '^        decideCalendar()$' "$APP" | grep -qF 'preflightCalendar()' && ok "the preflight runs on every tick" || fail "the preflight runs on every tick"
@@ -910,7 +923,22 @@ grep -qF 'self.run("doctor", env: ["IPSIO_MODE": mode])' "$APP" && ok "the prefl
 # the script (whose closing order the bench above proves).
 grep -A1 '^        preflightCalendar()$' "$APP" | grep -qF 'openLinkCalendar()' && ok "open-link is decided on every tick" || fail "open-link is decided on every tick"
 grep -A1 'func openLinkCalendar() {' "$APP" | grep -qF 'guard readConf()["OPEN_LINK"] == "1" else { return }' && ok "the app opens no link unless OPEN_LINK=1" || fail "the app opens no link unless OPEN_LINK=1"
-grep -qF 'DispatchQueue.global().async { _ = self.run("open-link", [m.link]) }' "$APP" && ok "the app opens the link through ipsio.sh open-link, off the main thread" || fail "the app opens the link through ipsio.sh open-link, off the main thread"
+grep -A1 'DispatchQueue.global().async {' "$APP" | grep -qF 'let r = self.run("open-link", [m.link])' && ok "the app opens the link through ipsio.sh open-link, off the main thread" || fail "the app opens the link through ipsio.sh open-link, off the main thread"
+# #18: OPEN_FAILED must reach a person (alert) and ON_ALARM, not only the
+# script's log line. open_failed_heard <app source>: openLinkCalendar reads the
+# verdict and, on OPEN_FAILED, runs the hook and the alert. The real app passes;
+# a copy that only runs open-link (the code before #18) must fail.
+open_failed_heard() {
+  local f; f=$(awk '/func openLinkCalendar\(\)/{on=1} on&&/^    }$/{print; exit} on' "$1")
+  printf '%s\n' "$f" | grep -qF 'guard s.state["verdict"] == "OPEN_FAILED" else { return }' &&
+  printf '%s\n' "$f" | grep -qF 'self.hookAlarm("open_failed", file: Schedule.stamp(m.start))' &&
+  printf '%s\n' "$f" | grep -qF 'self.alert(s.title, m.title + "\n" + s.body)'
+}
+open_failed_heard "$APP" && ok "a link that did not open gives the alert and the open_failed alarm" || fail "a link that did not open gives the alert and the open_failed alarm"
+awk '/func openLinkCalendar\(\)/{on=1} on&&/DispatchQueue.global\(\).async \{$/{print "        DispatchQueue.global().async { _ = self.run(\"open-link\", [m.link]) }"; skip=1; next}
+  skip&&/^    }$/{skip=0; on=0} skip{next} {print}' "$APP" > "$ROOT/Ipsio-log-only.swift"
+grep -qF '_ = self.run("open-link", [m.link]) }' "$ROOT/Ipsio-log-only.swift" || fail "the log-only mutant was built" "the openLinkCalendar block changed shape"
+open_failed_heard "$ROOT/Ipsio-log-only.swift" && fail "an app that only logs OPEN_FAILED fails the bench" || ok "an app that only logs OPEN_FAILED fails the bench"
 grep -qF 'lead: minutes("OPEN_LINK_BEFORE_MIN", 1)' "$APP" && ok "the link opens OPEN_LINK_BEFORE_MIN (1) minute before" || fail "the link opens OPEN_LINK_BEFORE_MIN (1) minute before"
 # #6: the extension reads the COMPUTER meter (`silence` of `level`), never the
 # microphone's mic_silence, and is asked only when no other meeting is the
