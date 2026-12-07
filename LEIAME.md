@@ -108,6 +108,7 @@ Pelo Terminal, a mesma receita (o app só chama este script):
     ipsio start | stop | level | check | status | test
     ipsio-calendar            # o que a agenda gravaria agora
     ipsio cut <arquivo> ['AAAA-MM-DD HH:MM HH:MM Nome' ...]
+    ipsio open-link <link da reunião>   # com OPEN_LINK=1: abas de reunião antigas fechadas, o link numa janela nova
 
 **Uma gravação, várias reuniões.** Uma gravação que atravessou reuniões
 seguidas (começada à mão, ou deixada correr) fica um arquivo só. O `ipsio
@@ -152,6 +153,19 @@ estiver vermelho vira notificação, o gancho `ON_ALARM` (`preflight`) e o ícon
 amarelo até a reunião, enquanto ainda dá tempo de corrigir; tudo verde não diz
 nada. Sem isso, a recusa só vinha no início, com a pessoa já na chamada. Não
 roda durante uma gravação.
+
+Opcional, desligado por padrão: com `OPEN_LINK='1'` na conf, um minuto antes
+de cada reunião da agenda (`OPEN_LINK_BEFORE_MIN`) o app abre o link numa
+janela limpa do navegador (`ipsio open-link <link>`). Um navegador que
+restaura a sessão anterior entrava de novo em salas antigas, e a sala ouvia a
+si mesma. Por isso ele antes fecha todas as outras abas de reunião (Meet,
+Zoom, Teams, Webex) do `OPEN_BROWSER`, de trás para frente: o navegador
+numera as abas pela posição, e fechar a aba 2 primeiro faria a aba 3 virar a
+2 e a errada sair. Uma aba que já está na mesma reunião fica, e nenhuma
+segunda abre (alguém pode ter entrado antes). Só link de reunião abre; cada
+reunião abre uma vez, e nunca depois de passados outros tantos minutos do início. Na
+primeira vez, o macOS pede para deixar o Ipsio controlar o navegador
+(Automação).
 
 Fontes (pode usar mais de uma; nenhuma credencial fica no código):
 
@@ -199,6 +213,9 @@ Mac e a agenda estiverem no mesmo fuso.
 | `CALENDAR_LINK_ONLY` | `1` | `0` grava também evento do iCal sem link |
 | `CALENDAR_MACOS` | vazio | `1` lê o app Calendário do Mac (acima) |
 | `CALENDAR_COMMAND` | vazio | fonte por comando (acima) |
+| `OPEN_LINK` | `0` | `1` abre o link de cada reunião da agenda numa janela limpa do navegador antes do início (acima) |
+| `OPEN_LINK_BEFORE_MIN` | `1` | quantos minutos antes do início o link abre |
+| `OPEN_BROWSER` | `Google Chrome` | o navegador do `OPEN_LINK`, um Chromium (`Microsoft Edge`, `Brave Browser`) |
 | `POST_RECORDING` | vazio | comando rodado depois de cada gravação salva, com o `.mkv` em `$1` (veja abaixo) |
 | `ON_ALARM` | vazio | comando rodado quando um alarme dispara, com o motivo em `$1` e a gravação em `$2` (veja abaixo) |
 | `PROJETOS_SINAL_*` | vazio | reportar cada gravação a um painel de escritório (veja abaixo) |

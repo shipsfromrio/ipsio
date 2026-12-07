@@ -2,6 +2,7 @@
 # ipsio.sh: records the SCREEN + the COMPUTER SOUND (through BlackHole) and,
 # in meeting mode, the MICROPHONE too, into a single .mkv.
 # Usage: start | level | check | status | stop | test | doctor | alarm | cut |
+#        open-link |
 #        folder | title | output | device | language | mode | microphone
 #
 # Every recording rule lives here; the Ipsio app only calls subcommands and
@@ -158,6 +159,12 @@ t() {
     cut_done) echo "CUT INTO $1 FILES"; echo "One file per meeting, next to the original, copied without re-encoding, each with its .sha256 and .start. The original is untouched.";;
     cut_piece) echo "  $1  (from $2${3:+ to $3} of the original)";;
     detail_cut) echo "cut at $1 s; start taken from the $2";;
+    open_link_usage) echo "usage: ipsio.sh open-link <meeting link>";;
+    open_link_off) echo "OPENING LINKS IS OFF"; echo "Nothing was opened. Set OPEN_LINK='1' in $CONF to open each calendar meeting a minute before it starts.";;
+    open_link_bad) echo "NOT A MEETING LINK"; echo "Only Meet, Zoom, Teams and Webex links are opened. Nothing was opened or closed.";;
+    open_link_done) echo "MEETING OPENED"; echo "The link was opened in a new $OPEN_BROWSER window; $1 old meeting tab(s) were closed first.";;
+    open_link_already) echo "MEETING ALREADY OPEN"; echo "This meeting is already open in $OPEN_BROWSER: it was left as it was. $1 other meeting tab(s) were closed.";;
+    open_link_failed) echo "COULD NOT OPEN THE MEETING"; echo "$OPEN_BROWSER did not open the link. Open it by hand.";;
   esac; else case "$k" in
     already_recording) echo "JÁ ESTÁ GRAVANDO"; echo "Há uma gravação em andamento. Pare antes de começar outra.";;
     no_blackhole) echo "SEM BLACKHOLE"; echo "O driver de áudio BlackHole não aparece nos dispositivos. Rode o install.sh de novo ou reinicie o Mac.";;
@@ -232,6 +239,12 @@ t() {
     cut_done) echo "CORTADO EM $1 ARQUIVOS"; echo "Um arquivo por reunião, ao lado do original, copiados sem recodificar, cada um com o seu .sha256 e .start. O original está intacto.";;
     cut_piece) echo "  $1  (de $2${3:+ até $3} do original)";;
     detail_cut) echo "cortes em $1 s; início tirado do $2";;
+    open_link_usage) echo "uso: ipsio.sh open-link <link da reunião>";;
+    open_link_off) echo "ABRIR O LINK ESTÁ DESLIGADO"; echo "Nada foi aberto. Ponha OPEN_LINK='1' em $CONF para abrir cada reunião da agenda um minuto antes do início.";;
+    open_link_bad) echo "NÃO É LINK DE REUNIÃO"; echo "Só links do Meet, Zoom, Teams e Webex são abertos. Nada foi aberto nem fechado.";;
+    open_link_done) echo "REUNIÃO ABERTA"; echo "O link foi aberto numa janela nova do $OPEN_BROWSER; antes, $1 aba(s) de reunião antiga(s) foram fechadas.";;
+    open_link_already) echo "A REUNIÃO JÁ ESTÁ ABERTA"; echo "Esta reunião já está aberta no $OPEN_BROWSER: ficou como estava. $1 outra(s) aba(s) de reunião foram fechadas.";;
+    open_link_failed) echo "NÃO CONSEGUI ABRIR A REUNIÃO"; echo "O $OPEN_BROWSER não abriu o link. Abra à mão.";;
   esac; fi
 }
 
@@ -734,6 +747,81 @@ cut_rec() {
 # hms <seconds>: H:MM:SS.
 hms() { printf '%d:%02d:%02d' $(($1 / 3600)) $(($1 % 3600 / 60)) $(($1 % 60)); }
 
+# ------------------------------------------------------------- open-link ---
+# open-link <url> (#20): opens a calendar meeting in a clean browser window. A
+# browser that restores its last session re-entered old meeting rooms and the
+# room heard itself (echo). So, before opening, every OTHER meeting tab
+# (Meet, Zoom, Teams, Webex) in OPEN_BROWSER is closed, back to front: the
+# browser numbers windows and tabs by position, and closing tab 2 first would
+# turn tab 3 into tab 2 and close the wrong one (from the last window down, and
+# from the last tab down in each, nothing still to close moves). A tab already in
+# this same meeting is kept, and then nothing new is opened: closing it would
+# drop someone who joined early. Then the link opens in a new window.
+# - Opt-in: OPEN_LINK='1' in the conf. Off, it opens and closes nothing. The app
+#   calls it once per calendar meeting, OPEN_LINK_BEFORE_MIN (1) minute before
+#   the start.
+# - Only a meeting link is opened (the same services the calendar keeps), never
+#   a file:// or any other address that a calendar entry might carry.
+# - OPEN_BROWSER: a Chromium browser (Google Chrome, the default; Microsoft
+#   Edge, Brave Browser), read and closed through osascript, opened with
+#   open -na <browser> --args --new-window <url>.
+OPEN_BROWSER=$(printf '%s' "${OPEN_BROWSER:-Google Chrome}" | tr -cd 'A-Za-z0-9 .-')
+# meeting_url <url>: 0 when it is a meeting room link.
+meeting_url() {
+  printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | grep -qE '^https://(meet\.google\.com/[a-z]{3,4}-[a-z]{4}-[a-z]{3,4}|([a-z0-9-]+\.)*zoom\.us/(j|my|w|s|wc)/|teams\.microsoft\.com/l/meetup-join/|teams\.live\.com/meet/|([a-z0-9-]+\.)*webex\.com/(meet|join|[a-z0-9-]+/j\.php))'
+}
+# room <url>: what identifies the room (no scheme, query, fragment or final /).
+room() { printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's#^https?://##; s/[?#].*$//; s#/+$##'; }
+# browser_tabs: "window<TAB>tab<TAB>url" for every tab of OPEN_BROWSER, by
+# position (1 = front); nothing when it is not running (nothing to close, and
+# asking would launch it).
+browser_tabs() {
+  osascript -e "if application \"$OPEN_BROWSER\" is running then
+  tell application \"$OPEN_BROWSER\"
+    set out to \"\"
+    repeat with wi from 1 to (count of windows)
+      repeat with ti from 1 to (count of tabs of window wi)
+        set out to out & wi & (character id 9) & ti & (character id 9) & (URL of tab ti of window wi) & (character id 10)
+      end repeat
+    end repeat
+    return out
+  end tell
+end if" 2>/dev/null
+}
+# close_order <room>: reads browser_tabs lines and prints "window tab" for each
+# meeting tab of another room, in the order to close them: back to front.
+close_order() {
+  local w tb u
+  while IFS=$'\t' read -r w tb u; do
+    case "$w$tb" in ''|*[!0-9]*) continue;; esac
+    meeting_url "$u" || continue
+    [ "$(room "$u")" = "$1" ] && continue
+    echo "$w $tb"
+  done | sort -k1,1nr -k2,2nr
+}
+open_link() {
+  local url="${1:-}" want tabs order kept=0 closed=0 w tb u
+  [ -n "$url" ] || { t open_link_usage; state verdict=BAD_LINK; return 1; }
+  if [ "${OPEN_LINK:-0}" != 1 ]; then t open_link_off; state verdict=OPEN_LINK_OFF opened=0 closed=0; return 0; fi
+  meeting_url "$url" || { t open_link_bad; state verdict=BAD_LINK opened=0 closed=0; return 1; }
+  want=$(room "$url")
+  tabs=$(browser_tabs)
+  # The same room already open is kept: the person may already be in it.
+  while IFS=$'\t' read -r _ _ u; do
+    [ -n "$u" ] && meeting_url "$u" && [ "$(room "$u")" = "$want" ] && kept=1
+  done <<< "$tabs"
+  order=$(printf '%s\n' "$tabs" | close_order "$want")
+  while read -r w tb; do
+    [ -n "$w" ] || continue
+    osascript -e "tell application \"$OPEN_BROWSER\" to close tab $tb of window $w" >/dev/null 2>&1 && closed=$((closed+1))
+  done <<< "$order"
+  if [ "$kept" = 1 ]; then t open_link_already "$closed"; state verdict=ALREADY_OPEN opened=0 closed="$closed"; return 0; fi
+  if ! open -na "$OPEN_BROWSER" --args --new-window "$url" >/dev/null 2>&1; then
+    t open_link_failed; state verdict=OPEN_FAILED opened=0 closed="$closed"; return 1
+  fi
+  t open_link_done "$closed"; state verdict=OPENED opened=1 closed="$closed"
+}
+
 main() {
 case "$1" in
   start)
@@ -1010,9 +1098,11 @@ case "$1" in
     ;;
   # cut <recording> [meeting...]: one file per meeting, the original untouched.
   cut) shift; cut_rec "$@"; exit $?;;
+  # open-link <url>: the meeting in a clean browser window, if OPEN_LINK=1 (#20).
+  open-link) shift; open_link "$@"; exit $?;;
   # signals: sends what is queued for the office panel, says what is left.
   signals) signal_drain; echo "pending $(signals_pending)"; state signals_pending="$(signals_pending)";;
-  *) echo "usage: ipsio.sh start|level|check|status|stop|test|doctor|alarm|signals|cut|folder|title|output|device|language|mode|microphone";;
+  *) echo "usage: ipsio.sh start|level|check|status|stop|test|doctor|alarm|signals|cut|open-link|folder|title|output|device|language|mode|microphone";;
 esac
 }
 
