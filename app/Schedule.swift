@@ -494,6 +494,17 @@ enum Schedule {
         }.min { ($0.start, $0.id) < ($1.start, $1.id) }
     }
 
+    /// #20: the meeting whose link opens now (OPEN_LINK=1), from `lead` before
+    /// its start to `lead` after it, once per meeting; one with no link or
+    /// skipped never opens. Past that window the person is in the meeting or
+    /// chose not to be, and a restarted app must not reopen it.
+    static func openDue(now: Date, meetings: [Meeting], skipped: Set<String>, opened: Set<String>, lead: TimeInterval) -> Meeting? {
+        meetings.filter { m in
+            !m.link.isEmpty && !skipped.contains(m.id) && !opened.contains(m.id)
+                && now >= m.start.addingTimeInterval(-lead) && now < m.start.addingTimeInterval(lead)
+        }.min { ($0.start, $0.id) < ($1.start, $1.id) }
+    }
+
     /// What would refuse or cut this meeting's recording, from the doctor's
     /// #state values: every missing item by its key; "disk" when the free space
     /// does not cover the whole meeting (2 GB per hour) on top of the minimum the

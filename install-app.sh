@@ -52,6 +52,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSCalendarsFullAccessUsageDescription</key><string>Ipsio reads your meetings from the Calendar app to record them at the right time. Nothing leaves the Mac. / O Ipsio lê as reuniões do app Calendário para gravá-las na hora certa. Nada sai do Mac.</string>
   <key>NSCalendarsUsageDescription</key><string>Ipsio reads your meetings from the Calendar app to record them at the right time. Nothing leaves the Mac. / O Ipsio lê as reuniões do app Calendário para gravá-las na hora certa. Nada sai do Mac.</string>
+  <key>NSAppleEventsUsageDescription</key><string>With OPEN_LINK on, Ipsio closes old meeting tabs in your browser and opens the next meeting in a clean window. / Com o OPEN_LINK ligado, o Ipsio fecha abas de reunião antigas no navegador e abre a próxima reunião numa janela limpa.</string>
   <key>NSMicrophoneUsageDescription</key><string>Ipsio records the computer sound (through BlackHole) and, in meeting mode, your voice. / O Ipsio grava o som do computador (pelo BlackHole) e, no modo reunião, a sua voz.</string>
 </dict></plist>
 PLIST

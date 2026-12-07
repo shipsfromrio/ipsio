@@ -111,6 +111,7 @@ From Terminal, the same recipe (the app only calls this script):
     ipsio start | stop | level | check | status | test
     ipsio-calendar            # what the calendar would record now
     ipsio cut <file> ['YYYY-MM-DD HH:MM HH:MM Name' ...]
+    ipsio open-link <meeting link>   # with OPEN_LINK=1: old meeting tabs closed, the link in a new window
 
 **One recording, several meetings.** A recording that ran across
 back-to-back meetings (started by hand, or kept going) stays one file. `ipsio
@@ -156,6 +157,18 @@ a notification, the `ON_ALARM` hook (`preflight`) and a yellow icon until the
 meeting, while there is still time to fix it; a green result says nothing.
 Without this, the refusal came only at the start, with the person already in
 the call. It does not run while recording.
+
+Optional, off by default: with `OPEN_LINK='1'` in the conf, a minute before
+each calendar meeting (`OPEN_LINK_BEFORE_MIN`) the app opens its link in a
+clean browser window (`ipsio open-link <link>`). A browser that restores its
+last session used to re-enter old meeting rooms, and the room heard itself.
+So first it closes every other meeting tab (Meet, Zoom, Teams, Webex) of
+`OPEN_BROWSER`, back to front: the browser numbers tabs by position, and
+closing tab 2 first would turn tab 3 into tab 2 and close the wrong one. A tab
+already in the same meeting is kept and no second one opens (someone may
+have joined early). Only meeting links open; each meeting opens once, and
+not at all once as many minutes have passed since its start. The first time, macOS asks
+to let Ipsio control the browser (Automation).
 
 Sources (you can use more than one; no credential lives in the code):
 
@@ -203,6 +216,9 @@ menu. It is right as long as the Mac and the calendar share a time zone.
 | `CALENDAR_LINK_ONLY` | `1` | `0` also records iCal events without a link |
 | `CALENDAR_MACOS` | empty | `1` reads the Mac Calendar app (above) |
 | `CALENDAR_COMMAND` | empty | command source (above) |
+| `OPEN_LINK` | `0` | `1` opens each calendar meeting's link in a clean browser window before it starts (above) |
+| `OPEN_LINK_BEFORE_MIN` | `1` | how many minutes before the start the link opens |
+| `OPEN_BROWSER` | `Google Chrome` | the browser for `OPEN_LINK`, a Chromium one (`Microsoft Edge`, `Brave Browser`) |
 | `POST_RECORDING` | empty | command run after each saved recording, with the `.mkv` as `$1` (see below) |
 | `ON_ALARM` | empty | command run when an alarm goes off, with the reason as `$1` and the recording as `$2` (see below) |
 | `PROJETOS_SINAL_*` | empty | report each recording to an office panel (see below) |
