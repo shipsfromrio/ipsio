@@ -222,6 +222,13 @@ for _ in $(seq 1 40); do [ -e "$ROOT/hook-arg" ] && break; sleep 0.5; done
 same "the hook gets the recording as \$1" "$(cat "$ROOT/hook-arg" 2>/dev/null)" "$F"
 same "the .sha256 next to the recording matches it" "$(cat "$F.sha256" 2>/dev/null)" "$(openssl dgst -sha256 -r "$F" | awk '{print $1}')  $(basename "$F")"
 has "the hook run is logged" "$(cat "$ROOT/home/.ipsio/post-recording.log")" "POST_RECORDING rc=0"
+# R7 (#8): once hashed, the original, its .sha256 and its .start are read-only
+# and the hash still checks; the start is ISO 8601 with the UTC offset.
+[ -n "$(find "$F" -perm /222 2>/dev/null)" ] && fail "the saved recording is read-only" "$(ls -l "$F")" || ok "the saved recording is read-only"
+[ -n "$(find "$F.sha256" -perm /222 2>/dev/null)" ] && fail "the .sha256 is read-only" || ok "the .sha256 is read-only"
+[ -n "$(find "$F.start" -perm /222 2>/dev/null)" ] && fail "the .start is read-only" || ok "the .start is read-only"
+(cd "$(dirname "$F")" && if command -v shasum >/dev/null 2>&1; then shasum -a 256 -c "$(basename "$F").sha256"; else sha256sum -c "$(basename "$F").sha256"; fi >/dev/null 2>&1) && ok "the hash still checks after the file is locked" || fail "the hash still checks after the file is locked"
+grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}$' "$F.start" 2>/dev/null && ok "the .start holds the second the recording started, with its offset" || fail "the .start holds the second the recording started, with its offset" "$(cat "$F.start" 2>/dev/null)"
 
 scenario; conf "POST_RECORDING='false'"
 run start >/dev/null; S=$(run stop)

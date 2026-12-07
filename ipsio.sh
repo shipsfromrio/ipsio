@@ -329,6 +329,11 @@ after_save() {
   (
     sum=$(sha256_of "$f")
     if [ -n "$sum" ]; then printf '%s  %s\n' "$sum" "$(basename "$f")" > "$f.sha256.tmp" && mv -f "$f.sha256.tmp" "$f.sha256"; fi
+    # The original is evidence (R7): once hashed, it, its hash and its start
+    # time become read-only, so nothing trims or re-muxes it in place; tools,
+    # the hook included, work on copies. The Trash still takes it.
+    [ -n "$sum" ] && chmod a-w "$f" "$f.sha256" 2>/dev/null
+    [ -e "$f.start" ] && chmod a-w "$f.start" 2>/dev/null
     # A failing signal never touches the video nor stops the hook.
     signal_recording "$f" "$sum" "${2:-}" "${3:-class}" || true
     if [ -n "${POST_RECORDING:-}" ]; then
@@ -651,13 +656,17 @@ case "$1" in
         > "$LOG" 2>&1 &
     fi
     PID=$!
+    # The wall-clock start to the second, with its UTC offset, next to the
+    # recording (<file>.start): a copy loses the birth time and the name only
+    # has the minute, and a transcript aligned to the clock needs the second.
+    date +%Y-%m-%dT%H:%M:%S%z | sed -E 's/([+-][0-9]{2})([0-9]{2})$/\1:\2/' > "$OUT.start"
     echo "$PID" > "$PIDFILE"
     echo "$OUT" > "$FILEREC"
     echo "$MODE" > "$MODEREC"
     nohup caffeinate -dimsu -w "$PID" >/dev/null 2>&1 &
     sleep 2
     if ! kill -0 "$PID" 2>/dev/null; then
-      rm -f "$PIDFILE"; restore_output
+      rm -f "$PIDFILE" "$OUT.start"; restore_output
       t did_not_start; tail -c 400 "$LOG"; state verdict=DID_NOT_START; exit 1; fi
     MICOK=1
     if [ "$MODE" = "meeting" ]; then
@@ -828,7 +837,7 @@ case "$1" in
     if [ "$MODE" = "meeting" ]; then MEAN=$(track_mean "$A" 1); MICM=$(track_mean "$A" 2)
     else MEAN=$(track_mean "$A" 0); MICM=""; fi
     HAS_VIDEO=$(ffprobe -v error -select_streams v -show_entries stream=codec_name -of csv=p=0 "$A" 2>/dev/null)
-    rm -f "$A" "$FILEREC"
+    rm -f "$A" "$A.start" "$FILEREC"
     [ -z "$HAS_VIDEO" ] && { t test_no_video; state verdict=TEST_NO_VIDEO; exit 1; }
     if [ -z "$MEAN" ] || [ "$(classify "$MEAN")" = "NO_SOUND" ]; then t test_no_sound; state verdict=TEST_NO_SOUND; exit 2; fi
     if [ "$MODE" = "meeting" ]; then
