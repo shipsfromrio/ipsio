@@ -607,7 +607,7 @@ same "cut: the original keeps its .sha256" "$(cat "$O.sha256")" "$OSUM"
 sha_check "$O" && ok "cut: the original's hash still checks" || fail "cut: the original's hash still checks"
 same "cut: the original keeps its .start" "$(cat "$O.start")" "2026-10-07T08:58:13-03:00"
 writable "$O" && fail "cut: the original stays read-only" "$(ls -l "$O")" || ok "cut: the original stays read-only"
-same "cut: the original's name is kept" "$(ls "$REC_DIR" | grep -c '^2026-10-07_08-58 Rec.mkv$')" "1"
+[ -f "$REC_DIR/2026-10-07_08-58 Rec.mkv" ] && ok "cut: the original's name is kept" || fail "cut: the original's name is kept"
 
 # The mutant the issue asks for: the same script, its cut 1 s off. The bench
 # must see it, or it is blind to the very error a cut can make.
@@ -636,7 +636,7 @@ has "cut: a gap between meetings stays with the first one" "$(run_args cut "$O" 
 # Lines as ipsio-calendar prints them, from stdin; and calendar.txt by default.
 cut_setup
 has "cut: reads ipsio-calendar lines from stdin" "$(printf '2026-10-07 09:00 - 10:00  Alpha  [list]\n2026-10-07 10:00 - 11:00  Beta  [ics]  https://meet.example/x\n' | run_args cut "$O" -)" "pieces=2 cuts=3707 "
-same "cut: the name comes from the calendar line, not its source" "$(ls "$REC_DIR" | grep -c '^2026-10-07_10-00 Beta.mkv$')" "1"
+[ -f "$REC_DIR/2026-10-07_10-00 Beta.mkv" ] && ok "cut: the name comes from the calendar line, not its source" || fail "cut: the name comes from the calendar line, not its source" "$(ls "$REC_DIR" | tr '\n' '|')"
 cut_setup; printf '# comment\n%s\n%s\n' "$M1" "$M2" > "$ROOT/home/.ipsio/calendar.txt"
 has "cut: with no meetings given it reads calendar.txt" "$(run_args cut "$O")" "pieces=2 cuts=3707 "
 # Refusals cut nothing.
