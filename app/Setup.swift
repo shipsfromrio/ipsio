@@ -107,6 +107,13 @@ enum Setup {
     /// Ready to record: every required item green. The calendar never blocks.
     static func complete(_ items: [SetupItem]) -> Bool { !items.isEmpty && items.allSatisfy { $0.ok || !$0.required } }
 
+    /// Whether the open window checks again now. Each check lists the devices
+    /// three times and takes a screenshot, which keeps the audio system busy: a
+    /// window forgotten open checks once a minute, and a hidden one not at all.
+    static func due(visible: Bool, unchanged: Int, sinceLast: TimeInterval) -> Bool {
+        visible && (unchanged < 15 || sinceLast >= 60)
+    }
+
     /// The Terminal script for a `.terminal` fix: Homebrew's PATH first (a new
     /// Terminal may not have it), a clear stop when Homebrew is missing, and the
     /// window left open so the person reads the result.

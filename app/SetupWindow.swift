@@ -18,6 +18,9 @@ final class SetupWindow: NSObject, NSWindowDelegate {
     private(set) var items: [SetupItem] = []
     private var checking = false
     private var timer: Timer?
+    /// Checks in a row that found the same list, and when the last one ended.
+    private var unchanged = 0
+    private var lastCheck = Date.distantPast
     /// Called once the required items are all green (the app writes setup-done).
     var onComplete: (() -> Void)?
 
@@ -65,10 +68,17 @@ final class SetupWindow: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         recheck()
         if timer == nil {
-            let t = Timer(timeInterval: 4, repeats: true) { [weak self] _ in self?.recheck() }
+            let t = Timer(timeInterval: 4, repeats: true) { [weak self] _ in self?.tick() }
             RunLoop.main.add(t, forMode: .common); timer = t
         }
     }
+    private func tick() {
+        guard Setup.due(visible: window.occlusionState.contains(.visible), unchanged: unchanged,
+                        sinceLast: Date().timeIntervalSince(lastCheck)) else { return }
+        recheck()
+    }
+    /// Back from Terminal or Settings: check often again.
+    func windowDidBecomeKey(_ n: Notification) { unchanged = 0 }
     func windowWillClose(_ n: Notification) { timer?.invalidate(); timer = nil }
     @objc func close() { window.close() }
     @objc func test() { app.doTest() }
@@ -88,7 +98,8 @@ final class SetupWindow: NSObject, NSWindowDelegate {
                 self.checking = false
                 let fresh = Setup.items(state: Setup.parseState(r),
                                         screenPermission: CGPreflightScreenCaptureAccess(), micPermission: self.app.micOk())
-                if fresh != self.items { self.items = fresh; self.render() }
+                self.lastCheck = Date()
+                if fresh != self.items { self.items = fresh; self.unchanged = 0; self.render() } else { self.unchanged += 1 }
                 let ready = Setup.complete(fresh)
                 let left = fresh.filter { !$0.ok && $0.required }.count
                 self.status.stringValue = ready ? self.app.t("setup_ready") : (left == 1 ? self.app.t("setup_left_one") : self.app.t("setup_left", String(left)))
@@ -139,6 +150,7 @@ final class SetupWindow: NSObject, NSWindowDelegate {
 
     @objc private func fix(_ b: NSButton) {
         guard b.tag < items.count else { return }
+        unchanged = 0
         app.applyFix(items[b.tag].fix)
         // Fixes that finish fast (device, folder) show up on the next check.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.recheck() }

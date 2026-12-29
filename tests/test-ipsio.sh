@@ -49,6 +49,9 @@ case " $* " in *" volumedetect "*)
 [Parsed_volumedetect_0] max_volume: -3.0 dB
 ' "$v" >&2; exit 0;;
 esac
+# ffmpeg 9 ($STUB/ffmpeg9) refuses -thread_queue_size on an input.
+[ -f "$STUB/ffmpeg9" ] && case " $* " in *" -thread_queue_size "*) echo "Error parsing options for input file" >&2; exit 1;; esac
+case " $* " in *" anullsrc "*) exit 0;; esac
 # Taking one audio track out (transcribe.sh): one line of arguments per call in
 # $STUB/extract-args; the output holds "track N", N being the track taken.
 case " $* " in *" -map 0:a:"*" -c copy "*)
@@ -212,6 +215,20 @@ has "no screen refuses" "$(run start)" "verdict=NO_SCREEN"
 
 scenario; printf 'MacBook Pro Speakers\nBlackHole 2ch\n' > "$STUB/outputs"
 has "missing output device refuses" "$(run start)" "verdict=MISSING_DEVICE"
+
+scenario; conf "MODE='meeting'"; touch "$STUB/ffmpeg9"
+has "a meeting starts with ffmpeg 9" "$(run start)" "verdict=RECORDING"
+run stop >/dev/null
+scenario; touch "$STUB/ffmpeg9"
+has "a class starts with ffmpeg 9" "$(run start)" "verdict=RECORDING"
+run stop >/dev/null
+
+# ffmpeg 9 adds "  [uid:...]" after each name; ffmpeg 8 and older do not.
+scenario; conf "MODE='meeting'"
+sed -i.bak -E '/\[[0-9]+\] /s/$/  [uid:AB12-0001]/; s/(Capture screen 0)  \[uid.*/\1/' "$STUB/devices"
+has "device names with an ffmpeg 9 uid are found" "$(run doctor)" "missing= ok=dir,ffmpeg,blackhole,screen,microphone,"
+sed -i.bak 's/BlackHole 2ch  /BlackHole 2ch Copy  /; s/ MacBook Pro Microphone  / MacBook Pro Microphone [x]  /' "$STUB/devices"
+has "with a uid the whole name still counts" "$(run doctor)" "missing=blackhole,microphone"
 
 scenario; echo 3 > "$STUB/free"
 has "disk below the minimum refuses" "$(run start)" "verdict=DISK_FULL free_gb=3"
