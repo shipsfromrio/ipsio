@@ -111,6 +111,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     var preflightChecked = Set<String>()       // #9: one preflight per meeting
     var preflightRunning = false
     var preflightWarning: (until: Date, at: String)?   // #9: yellow icon until that meeting starts
+    var linkOpened = Set<String>()             // #20: one open-link per meeting
     // #6 (R8): the end of the step a calendar recording was extended to, by
     // meeting id, and the computer track's trailing silence from the last
     // level reading (nil: not measured yet in this recording).
@@ -687,6 +688,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         }
         decideCalendar()
         preflightCalendar()
+        openLinkCalendar()
         guard recording(), !readingLevel else { if !recording() { refresh() }; return }
         readingLevel = true
         DispatchQueue.global().async {
@@ -972,6 +974,28 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
                 self.notify(self.t("preflight_title", self.shortTime(m.start), m.title),
                             problems.map { self.preflightText($0) }.joined(separator: "\n") + "\n" + self.t("preflight_body"))
                 self.refresh()
+            }
+        }
+    }
+
+    /// #20: with OPEN_LINK=1 (conf, off by default), OPEN_LINK_BEFORE_MIN (1)
+    /// minute before each calendar meeting, "ipsio.sh open-link <link>": old
+    /// meeting tabs closed, the link in a clean browser window. Once per meeting,
+    /// off the main thread; the script decides what to close and is the bench's.
+    /// #18: a link the browser did not open (OPEN_FAILED) leaves the log: an
+    /// alert and the open_failed alarm, with the meeting start.
+    func openLinkCalendar() {
+        guard readConf()["OPEN_LINK"] == "1" else { return }
+        guard let m = Schedule.openDue(now: Date(), meetings: meetings, skipped: skipped, opened: linkOpened,
+                                       lead: minutes("OPEN_LINK_BEFORE_MIN", 1)) else { return }
+        linkOpened.insert(m.id)
+        DispatchQueue.global().async {
+            let r = self.run("open-link", [m.link])
+            let s = self.parse(r)
+            guard s.state["verdict"] == "OPEN_FAILED" else { return }
+            DispatchQueue.main.async {
+                self.hookAlarm("open_failed", file: Schedule.stamp(m.start))
+                self.alert(s.title, m.title + "\n" + s.body)
             }
         }
     }

@@ -31,6 +31,9 @@ mutant "secret on curl's command line" "curl -s -K - -o /dev/null" "curl -s -K -
 mutant "caso_hash without a salt" 'if [ -n "${PROJETOS_SINAL_SAL:-}" ]; then' 'if true; then'
 mutant "caso_hash unsalted" "printf '%s%s' \"\$PROJETOS_SINAL_SAL\" \"\$cnj\"" "printf '%s' \"\$cnj\""
 mutant "minutes in seconds" 'printf "%.1f", d / 60' 'printf "%.1f", d'
+mutant "transcribed counted as recorded" 'signal_enqueue "$2" reuniao_transcrita 1' 'signal_enqueue "$2" reuniao_gravada 1'
+mutant "kill switch ignored for reuniao_transcrita" 'if [ "${PROJETOS_SINAL_DESLIGADO:-}" = 1 ]; then signal_log "off (PROJETOS_SINAL_DESLIGADO=1): reuniao_transcrita not queued"' 'if false; then signal_log "off (PROJETOS_SINAL_DESLIGADO=1): reuniao_transcrita not queued"'
+mutant "reuniao_transcrita without its salted case link" 'signal_target "$name" "${3:-class}"' 'alvo=reuniao; meta="{\"modo\":\"$3\"}"'
 echo
 if [ "$ALIVE" -eq 0 ]; then echo "every signal mutant was killed"; else echo "$ALIVE mutant(s) survived or broke"; fi
 [ "$ALIVE" -eq 0 ]

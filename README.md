@@ -110,6 +110,23 @@ From Terminal, the same recipe (the app only calls this script):
 
     ipsio start | stop | level | check | status | test
     ipsio-calendar            # what the calendar would record now
+    ipsio cut <file> ['YYYY-MM-DD HH:MM HH:MM Name' ...]
+    ipsio open-link <meeting link>   # with OPEN_LINK=1: old meeting tabs closed, the link in a new window
+
+**One recording, several meetings.** A recording that ran across
+back-to-back meetings (started by hand, or kept going) stays one file. `ipsio
+cut` writes one file per meeting next to it, `YYYY-MM-DD_HH-MM Name.mkv`,
+copied with `ffmpeg -c copy` (no re-encoding, every track), each with its own
+`.sha256` and `.start`, read-only. The original is only read: it keeps its
+name, its hash and its read-only flag. The meetings are lines in the
+`calendar.txt` format, as arguments; with none it reads `~/.ipsio/calendar.txt`,
+and `-` reads them (or `ipsio-calendar` lines) from stdin. The cut is placed
+from the recording's `.start`, to the second (without one, from the name, to
+the minute): back-to-back meetings are cut at the shared minute, an
+overlapping one takes over at the first one's end, a gap stays with the first
+meeting, and the first and last pieces keep the margins. A stream copy can
+only start on a keyframe, so a piece may begin a second or two early: nothing
+is lost at the cut. A line it does not understand refuses the whole cut.
 
 ## Calendar: recording by itself
 
@@ -140,6 +157,19 @@ a notification, the `ON_ALARM` hook (`preflight`) and a yellow icon until the
 meeting, while there is still time to fix it; a green result says nothing.
 Without this, the refusal came only at the start, with the person already in
 the call. It does not run while recording.
+
+Optional, off by default: with `OPEN_LINK='1'` in the conf, a minute before
+each calendar meeting (`OPEN_LINK_BEFORE_MIN`) the app opens its link in a
+clean browser window (`ipsio open-link <link>`). A browser that restores its
+last session used to re-enter old meeting rooms, and the room heard itself.
+So first it closes every other meeting tab (Meet, Zoom, Teams, Webex) of
+`OPEN_BROWSER`, back to front: the browser numbers tabs by position, and
+closing tab 2 first would turn tab 3 into tab 2 and close the wrong one. A tab
+already in the same meeting is kept and no second one opens (someone may
+have joined early). Only meeting links open; each meeting opens once, and
+not at all once as many minutes have passed since its start. The first time, macOS asks
+to let Ipsio control the browser (Automation). A link the browser does not
+open gives an alert and the `open_failed` alarm (below).
 
 Sources (you can use more than one; no credential lives in the code):
 
@@ -187,7 +217,11 @@ menu. It is right as long as the Mac and the calendar share a time zone.
 | `CALENDAR_LINK_ONLY` | `1` | `0` also records iCal events without a link |
 | `CALENDAR_MACOS` | empty | `1` reads the Mac Calendar app (above) |
 | `CALENDAR_COMMAND` | empty | command source (above) |
+| `OPEN_LINK` | `0` | `1` opens each calendar meeting's link in a clean browser window before it starts (above) |
+| `OPEN_LINK_BEFORE_MIN` | `1` | how many minutes before the start the link opens |
+| `OPEN_BROWSER` | `Google Chrome` | the browser for `OPEN_LINK`, a Chromium one (`Microsoft Edge`, `Brave Browser`) |
 | `POST_RECORDING` | empty | command run after each saved recording, with the `.mkv` as `$1` (see below) |
+| `TRANSCRIBE_COMMAND` | empty | the engine of `transcribe.sh`: gets one track as `$1`, prints its text (see below) |
 | `ON_ALARM` | empty | command run when an alarm goes off, with the reason as `$1` and the recording as `$2` (see below) |
 | `PROJETOS_SINAL_*` | empty | report each recording to an office panel (see below) |
 
@@ -204,7 +238,36 @@ recording is handed over once (stopping again does not re-run it), and the
 cannot read (**FILE DOES NOT OPEN**), also gets its `.sha256` and goes to
 `POST_RECORDING`: it is the one that most needs evidence.
 
-    POST_RECORDING='~/bin/transcribe.sh'
+    POST_RECORDING='~/bin/copy-to-backup.sh'
+
+### Transcription (optional)
+
+`transcribe.sh`, installed next to `ipsio.sh` in the app, is a transcriber
+for the hook:
+
+    POST_RECORDING='bash ~/Applications/Ipsio.app/Contents/Resources/transcribe.sh'
+    TRANSCRIBE_COMMAND='~/bin/whisper-track.sh'
+
+It transcribes each side on its own track, never the mix (on the mix two
+people talking at once become one sentence): in a meeting, track 2 (the
+computer: the others) and track 3 (the microphone: you); in a class, track 1.
+Each track is taken out with `ffmpeg -map 0:a:N -c copy` (no re-encoding) into
+a private work folder and handed to `TRANSCRIBE_COMMAND` as `$1` (Matroska
+audio, `.mka`); the command prints the text. The result goes next to the
+video, `<name>.transcript.md`, one section per side. If a side fails or comes
+back empty, no transcript is written (one side alone would read as if only
+the others, or only you, had spoken), `post-recording.log` says which side is
+missing, and it exits 1. The original is only read. The engine is yours:
+Ipsio sends no audio anywhere; a local Whisper, for example:
+
+    #!/bin/bash
+    # ~/bin/whisper-track.sh: one track in, its text out (whisper.cpp)
+    w="$1.wav"; trap 'rm -f "$w"' EXIT
+    ffmpeg -nostdin -v error -i "$1" -ar 16000 -ac 1 "$w" &&
+      whisper-cli -m ~/models/ggml-large-v3-turbo.bin -l pt -nt -np -f "$w"
+
+With a panel configured (below), a complete transcript becomes
+`reuniao_transcrita`.
 
 ### When an alarm goes off
 
@@ -220,6 +283,7 @@ The yellow icon and the alert only help someone looking at the Mac. If
 | `not_started` | a calendar meeting did not start recording (permission missing, or the start refused); `$2` is the meeting start, `2026-10-07_08-58` |
 | `missed` | a calendar meeting passed while the app was not running (the Mac off, restarting, or nobody logged in); `$2` is the meeting start |
 | `preflight` | 15 minutes before a calendar meeting, something that would refuse or cut its recording; `$2` is the meeting start |
+| `open_failed` | with `OPEN_LINK=1`, the browser did not open a calendar meeting's link; `$2` is the meeting start |
 
 It runs in the background, with its output and exit code in
 `~/.ipsio/alarm.log`; a failing command changes nothing in the recording.
@@ -233,7 +297,9 @@ the command by hand, to test it.
 Optional, for an office that runs a panel with a `/projetos/sinal` endpoint.
 After the `.sha256` and before `POST_RECORDING`, each saved recording becomes
 two measures (`tipo=operacao`): `reuniao_gravada` (1) and `minutos_gravados`.
-There is no `reuniao_transcrita` yet, because Ipsio does not transcribe.
+A third, `reuniao_transcrita` (1), comes from `transcribe.sh` when every side of
+the recording was transcribed, with the same `ref`: only the event, never the
+text, which has no field in the signal.
 
 | Key (conf or environment) | What it is |
 |---|---|
@@ -287,9 +353,10 @@ from an old signature: remove it with "−" in Settings and turn it on again.
 
 ## Next
 
-Transcription with who said what (using the separate tracks) and disk cleanup
-(deleting the video after N days, keeping audio and transcript) are designed
-in [`docs/DESIGN.md`](docs/DESIGN.md), with no code yet.
+Transcription per track exists (`transcribe.sh`, above). Splitting the others
+among several people, removing the speaker's echo from your track, and disk
+cleanup (deleting the video after N days, keeping audio and transcript) are
+designed in [`docs/DESIGN.md`](docs/DESIGN.md), with no code yet.
 
 ## Develop
 

@@ -11,6 +11,14 @@
 # - a microphone delivering digital silence, or no sample at all, becomes
 #   microphone=DEAD at start, in level and at stop, without stopping the recording;
 # - stop restores the sound output and summarizes the recording from the meter;
+# - cut splits one recording per meeting at the exact second, by stream copy,
+#   leaving the original untouched, and a cut 1 s off fails the bench (#16);
+# - open-link closes old meeting tabs back to front before opening the link in
+#   a new window, opens nothing when OPEN_LINK is off, and a copy of the script
+#   that closes front to back, or ignores the switch, fails the bench (#20);
+# - transcribe.sh, run by the POST_RECORDING hook, transcribes each side on its
+#   own track, writes nothing when a side is missing (and a copy that would
+#   fails the bench), and signals reuniao_transcrita without the text (#15);
 # - every text key exists in both languages.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -44,6 +52,22 @@ esac
 # ffmpeg 9 ($STUB/ffmpeg9) refuses -thread_queue_size on an input.
 [ -f "$STUB/ffmpeg9" ] && case " $* " in *" -thread_queue_size "*) echo "Error parsing options for input file" >&2; exit 1;; esac
 case " $* " in *" anullsrc "*) exit 0;; esac
+# Taking one audio track out (transcribe.sh): one line of arguments per call in
+# $STUB/extract-args; the output holds "track N", N being the track taken.
+case " $* " in *" -map 0:a:"*" -c copy "*)
+  echo "$*" >> "$STUB/extract-args"
+  for a in "$@"; do out="$a"; done
+  printf 'track %s' "$(printf '%s\n' "$*" | sed -E 's/.*-map 0:a:([0-9]+).*/\1/')" > "$out"; exit 0;;
+esac
+# Cutting (cut): one line of arguments per call in $STUB/cut-args; writes the
+# piece (the last argument) and exits. $STUB/cut_fail=N fails the Nth call.
+case " $* " in *" -c copy "*)
+  echo "$*" >> "$STUB/cut-args"
+  n=$(wc -l < "$STUB/cut-args" | tr -d ' ')
+  for a in "$@"; do out="$a"; done
+  if [ "$(cat "$STUB/cut_fail" 2>/dev/null)" = "$n" ]; then printf 'half' > "$out"; exit 1; fi
+  printf 'piece %s' "$n" > "$out"; exit 0;;
+esac
 echo "$*" > "$STUB/ffmpeg-args"
 for a in "$@"; do
   # Pure bash, no fork per argument: forks are slow on some hosts, and stop
@@ -69,7 +93,10 @@ EOF
 cat > "$BIN/ffprobe" <<'EOF'
 #!/bin/bash
 # $STUB/no_duration: a cut file, whose duration ffprobe cannot read.
-case "$*" in *format=duration*) [ -f "$STUB/no_duration" ] || echo 12.5;; *codec_name*) echo codec_name=aac;; esac
+# $STUB/duration: the length of the file being cut (12.5 s otherwise).
+# $STUB/audio_tracks: how many audio tracks the file has (3, a meeting, otherwise).
+case "$*" in *"-select_streams a -show_entries stream=index"*) n=$(cat "$STUB/audio_tracks" 2>/dev/null || echo 3); i=0; while [ "$i" -lt "$n" ]; do echo "$i"; i=$((i+1)); done; exit 0;; esac
+case "$*" in *format=duration*) [ -f "$STUB/no_duration" ] || cat "$STUB/duration" 2>/dev/null || echo 12.5;; *codec_name*) echo codec_name=aac;; esac
 EOF
 cat > "$BIN/SwitchAudioSource" <<'EOF'
 #!/bin/bash
@@ -124,6 +151,21 @@ prev=""; for a in "$@"; do [ "$prev" = "--data-binary" ] && { cat "${a#@}"; echo
 code=$(cat "$STUB/curl_code" 2>/dev/null || echo 200)
 [ "$code" = 000 ] && { printf '000'; exit 7; }
 printf '%s' "$code"
+EOF2
+# osascript and open (open-link): the browser. Listing its tabs answers
+# $STUB/tabs ("window<TAB>tab<TAB>url" lines); every close and every open is one
+# line in $STUB/browser-log, in the order they happened. $STUB/open_rc fails open.
+cat > "$BIN/osascript" <<'EOF2'
+#!/bin/bash
+case "$*" in
+  *"repeat with w"*) cat "$STUB/tabs" 2>/dev/null;;
+  *"close tab "*) printf '%s\n' "$*" | sed -E 's/.*close tab ([0-9]+) of window ([0-9]+).*/close window \2 tab \1/' >> "$STUB/browser-log";;
+esac
+EOF2
+cat > "$BIN/open" <<'EOF2'
+#!/bin/bash
+echo "open $*" >> "$STUB/browser-log"
+exit "$(cat "$STUB/open_rc" 2>/dev/null || echo 0)"
 EOF2
 chmod +x "$BIN"/*
 
@@ -239,6 +281,13 @@ for _ in $(seq 1 40); do [ -e "$ROOT/hook-arg" ] && break; sleep 0.5; done
 same "the hook gets the recording as \$1" "$(cat "$ROOT/hook-arg" 2>/dev/null)" "$F"
 same "the .sha256 next to the recording matches it" "$(cat "$F.sha256" 2>/dev/null)" "$(openssl dgst -sha256 -r "$F" | awk '{print $1}')  $(basename "$F")"
 has "the hook run is logged" "$(cat "$ROOT/home/.ipsio/post-recording.log")" "POST_RECORDING rc=0"
+# R7 (#8): once hashed, the original, its .sha256 and its .start are read-only
+# and the hash still checks; the start is ISO 8601 with the UTC offset.
+[ -n "$(find "$F" -perm /222 2>/dev/null)" ] && fail "the saved recording is read-only" "$(ls -l "$F")" || ok "the saved recording is read-only"
+[ -n "$(find "$F.sha256" -perm /222 2>/dev/null)" ] && fail "the .sha256 is read-only" || ok "the .sha256 is read-only"
+[ -n "$(find "$F.start" -perm /222 2>/dev/null)" ] && fail "the .start is read-only" || ok "the .start is read-only"
+(cd "$(dirname "$F")" && if command -v shasum >/dev/null 2>&1; then shasum -a 256 -c "$(basename "$F").sha256"; else sha256sum -c "$(basename "$F").sha256"; fi >/dev/null 2>&1) && ok "the hash still checks after the file is locked" || fail "the hash still checks after the file is locked"
+grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}$' "$F.start" 2>/dev/null && ok "the .start holds the second the recording started, with its offset" || fail "the .start holds the second the recording started, with its offset" "$(cat "$F.start" 2>/dev/null)"
 
 scenario; conf "POST_RECORDING='false'"
 run start >/dev/null; S=$(run stop)
@@ -323,6 +372,19 @@ same "a meeting that did not start reaches the hook" "$(cat "$ROOT/alarm-arg" 2>
 rm -f "$ROOT/alarm-arg"; run_args alarm preflight 2026-10-07_19-00 >/dev/null
 for _ in $(seq 1 40); do [ -e "$ROOT/alarm-arg" ] && break; sleep 0.5; done
 same "a red preflight reaches the hook with the meeting start" "$(cat "$ROOT/alarm-arg" 2>/dev/null)" "preflight|2026-10-07_19-00"
+# #18: with OPEN_LINK=1, a meeting link the browser did not open, with its start.
+rm -f "$ROOT/alarm-arg"; S=$(run_args alarm open_failed 2026-10-07_14-00)
+has "a link that did not open is an alarm" "$S" "verdict=ALARM reason=open_failed hook=1"
+for _ in $(seq 1 40); do [ -e "$ROOT/alarm-arg" ] && break; sleep 0.5; done
+same "a link that did not open reaches the hook with the meeting start" "$(cat "$ROOT/alarm-arg" 2>/dev/null)" "open_failed|2026-10-07_14-00"
+# The mutant: a copy of the script without the reason must fail the case above.
+if grep -qF '|preflight|open_failed) ;;' "$SCRIPT"; then
+  sed 's/|preflight|open_failed) ;;/|preflight) ;;/' "$SCRIPT" > "$ROOT/ipsio-alarm-mutant.sh"
+  S=$(env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" STUB="$STUB" TMPDIR="$ROOT" bash "$ROOT/ipsio-alarm-mutant.sh" alarm open_failed 2026-10-07_14-00 2>&1)
+  case "$S" in *"verdict=ALARM reason=open_failed"*) fail "alarm: a script without open_failed fails the bench" "$S";; *) ok "alarm: a script without open_failed fails the bench";; esac
+else
+  fail "alarm: a script without open_failed fails the bench" "the reason list '|preflight|open_failed) ;;' is no longer in ipsio.sh"
+fi
 has "an unknown alarm is refused" "$(run_args alarm nonsense)" "verdict=BAD_ALARM"
 scenario; conf "ON_ALARM='false'"
 run_args alarm microphone >/dev/null
@@ -563,6 +625,258 @@ run stop >/dev/null
 scenario; touch "$STUB/no_permission"
 has "warnings ride along an incomplete setup" "$(run doctor)" "missing=permission ok=dir,ffmpeg,blackhole,screen,switchaudio,device,folder,disk calendar=none warn=autologin"
 
+# --------------------------------------------------------------------- cut ---
+# #16: one recording across back-to-back meetings becomes one file per
+# meeting. The ffmpeg double writes down its arguments, so the bench proves the
+# exact second of every cut, that nothing is re-encoded (-c copy, every track),
+# that the original stays as it was, and, on a copy of the script whose cut is
+# 1 s off, that it notices.
+REC_DIR="$ROOT/home/Movies/Ipsio"
+# cut_setup [start|name]: a saved recording, hashed and read-only, that started
+# at 08:58:13 and lasted 2h30 (9000 s). "name": no .start, only the name.
+cut_setup() {
+  scenario; mkdir -p "$REC_DIR"; echo 9000.000000 > "$STUB/duration"
+  O="$REC_DIR/2026-10-07_08-58 Rec.mkv"; printf 'original' > "$O"
+  [ "${1:-start}" = start ] && echo "2026-10-07T08:58:13-03:00" > "$O.start"
+  printf '%s  %s\n' "$(openssl dgst -sha256 -r "$O" | awk '{print $1}')" "$(basename "$O")" > "$O.sha256"
+  chmod a-w "$O" "$O.sha256"; [ -e "$O.start" ] && chmod a-w "$O.start"
+  OSUM=$(cat "$O.sha256")
+}
+sha_check() { (cd "$(dirname "$1")" && if command -v shasum >/dev/null 2>&1; then shasum -a 256 -c "$(basename "$1").sha256"; else sha256sum -c "$(basename "$1").sha256"; fi >/dev/null 2>&1); }
+writable() { [ -n "$(find "$1" -perm /222 2>/dev/null)" ]; }
+M1="2026-10-07 09:00 10:00 Alpha"; M2="2026-10-07 10:00 11:00 Beta: a/b"; M3="2026-10-07 11:00 11:30 Gamma"
+CUT1="-nostdin -hide_banner -v error -n -ss 0 -to 3707 -i $REC_DIR/2026-10-07_08-58 Rec.mkv -map 0 -c copy -avoid_negative_ts make_zero $REC_DIR/2026-10-07_08-58 Alpha.mkv"
+CUT2="-nostdin -hide_banner -v error -n -ss 3707 -to 7307 -i $REC_DIR/2026-10-07_08-58 Rec.mkv -map 0 -c copy -avoid_negative_ts make_zero $REC_DIR/2026-10-07_10-00 Beta- a-b.mkv"
+CUT3="-nostdin -hide_banner -v error -n -ss 7307 -i $REC_DIR/2026-10-07_08-58 Rec.mkv -map 0 -c copy -avoid_negative_ts make_zero $REC_DIR/2026-10-07_11-00 Gamma.mkv"
+
+cut_setup
+S=$(run_args cut "$O" "$M1" "$M2" "$M3")
+has "cut: three back-to-back meetings, three files" "$S" "#state verdict=CUT pieces=3 cuts=3707,7307 start_from=start"
+has "cut: the verdict is in words first" "$(printf '%s\n' "$S" | head -1)" "CORTADO EM 3 ARQUIVOS"
+same "cut: the first piece is 0 to 10:00:00 = 3707 s of a recording started at 08:58:13" "$(sed -n 1p "$STUB/cut-args")" "$CUT1"
+same "cut: the second piece is 3707 to 7307 s (10:00 to 11:00)" "$(sed -n 2p "$STUB/cut-args")" "$CUT2"
+same "cut: the last piece runs from 7307 s to the end" "$(sed -n 3p "$STUB/cut-args")" "$CUT3"
+same "cut: every piece is a stream copy of every track, nothing re-encoded" "$(grep -c -- ' -map 0 -c copy ' "$STUB/cut-args")" "3"
+lacks "cut: no encoder is ever named" "$(cat "$STUB/cut-args")" "-c:"
+same "cut: each piece starts on its own wall clock (.start)" "$(cat "$REC_DIR/2026-10-07_08-58 Alpha.mkv.start" "$REC_DIR/2026-10-07_10-00 Beta- a-b.mkv.start" "$REC_DIR/2026-10-07_11-00 Gamma.mkv.start" 2>&1 | tr '\n' ' ')" "2026-10-07T08:58:13-03:00 2026-10-07T10:00:00-03:00 2026-10-07T11:00:00-03:00 "
+P2="$REC_DIR/2026-10-07_10-00 Beta- a-b.mkv"
+sha_check "$P2" && ok "cut: each piece has a .sha256 that checks" || fail "cut: each piece has a .sha256 that checks" "$(cat "$P2.sha256" 2>&1)"
+writable "$P2" || writable "$P2.sha256" || writable "$P2.start" && fail "cut: each piece, its hash and its start are read-only" "$(ls -l "$P2"*)" || ok "cut: each piece, its hash and its start are read-only"
+same "cut: the original keeps its content" "$(cat "$O")" "original"
+same "cut: the original keeps its .sha256" "$(cat "$O.sha256")" "$OSUM"
+sha_check "$O" && ok "cut: the original's hash still checks" || fail "cut: the original's hash still checks"
+same "cut: the original keeps its .start" "$(cat "$O.start")" "2026-10-07T08:58:13-03:00"
+writable "$O" && fail "cut: the original stays read-only" "$(ls -l "$O")" || ok "cut: the original stays read-only"
+[ -f "$REC_DIR/2026-10-07_08-58 Rec.mkv" ] && ok "cut: the original's name is kept" || fail "cut: the original's name is kept"
+
+# The mutant the issue asks for: the same script, its cut 1 s off. The bench
+# must see it, or it is blind to the very error a cut can make.
+MUT="$ROOT/ipsio-cut-1s.sh"
+if grep -qF '+ rsec;' "$SCRIPT"; then
+  sed 's/+ rsec;/+ rsec + 1;/' "$SCRIPT" > "$MUT"
+  cut_setup
+  env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" STUB="$STUB" TMPDIR="$ROOT" bash "$MUT" cut "$O" "$M1" "$M2" "$M3" >/dev/null 2>&1
+  if [ "$(sed -n 1p "$STUB/cut-args")" = "$CUT1" ] || [ "$(sed -n 2p "$STUB/cut-args")" = "$CUT2" ]; then fail "cut: a cut 1 s off fails the bench" "$(cat "$STUB/cut-args")"
+  elif [ -s "$STUB/cut-args" ]; then ok "cut: a cut 1 s off fails the bench"
+  else fail "cut: a cut 1 s off fails the bench" "the mutant did not cut at all"; fi
+else
+  fail "cut: a cut 1 s off fails the bench" "the snippet '+ rsec;' is no longer in ipsio.sh"
+fi
+
+# No .start: the start comes from the name, to the minute (08:58:00).
+cut_setup name
+has "cut: without a .start, the name gives the start" "$(run_args cut "$O" "$M1" "$M2" "$M3")" "pieces=3 cuts=3720,7320 start_from=name"
+# Overlap: the second meeting takes over at the first one's end, as the
+# calendar does; a meeting inside another is no cut; one after the end is ignored.
+cut_setup
+has "cut: an overlapping meeting takes over at the first one's end" \
+  "$(run_args cut "$O" "2026-10-07 09:00 10:15 A" "2026-10-07 10:00 11:00 B" "2026-10-07 10:20 10:40 Inside" "2026-10-07 13:00 14:00 Later")" "pieces=2 cuts=4607 "
+cut_setup
+has "cut: a gap between meetings stays with the first one" "$(run_args cut "$O" "2026-10-07 09:00 09:50 A" "2026-10-07 10:10 11:00 B")" "pieces=2 cuts=4307 "
+# Lines as ipsio-calendar prints them, from stdin; and calendar.txt by default.
+cut_setup
+has "cut: reads ipsio-calendar lines from stdin" "$(printf '2026-10-07 09:00 - 10:00  Alpha  [list]\n2026-10-07 10:00 - 11:00  Beta  [ics]  https://meet.example/x\n' | run_args cut "$O" -)" "pieces=2 cuts=3707 "
+[ -f "$REC_DIR/2026-10-07_10-00 Beta.mkv" ] && ok "cut: the name comes from the calendar line, not its source" || fail "cut: the name comes from the calendar line, not its source" "$(ls "$REC_DIR" | tr '\n' '|')"
+cut_setup; printf '# comment\n%s\n%s\n' "$M1" "$M2" > "$ROOT/home/.ipsio/calendar.txt"
+has "cut: with no meetings given it reads calendar.txt" "$(run_args cut "$O")" "pieces=2 cuts=3707 "
+# Refusals cut nothing.
+cut_setup
+has "cut: a line not understood refuses the whole cut" "$(run_args cut "$O" "$M1" "tomorrow 9h Beta")" "verdict=BAD_ENTRY"
+[ -e "$STUB/cut-args" ] && fail "cut: a refused cut runs no ffmpeg" || ok "cut: a refused cut runs no ffmpeg"
+has "cut: one meeting is nothing to cut" "$(run_args cut "$O" "$M1" "2026-10-08 10:00 11:00 Next day")" "verdict=NOTHING_TO_CUT"
+has "cut: a missing file" "$(run_args cut "$REC_DIR/none.mkv" "$M1" "$M2")" "verdict=NO_FILE"
+printf 'x' > "$REC_DIR/screen.mkv"
+has "cut: no .start and no date in the name refuses" "$(run_args cut "$REC_DIR/screen.mkv" "$M1" "$M2")" "verdict=NO_START"
+touch "$STUB/no_duration"
+has "cut: a file with no duration refuses" "$(run_args cut "$O" "$M1" "$M2")" "verdict=DOES_NOT_OPEN"
+# ffmpeg failing on the second piece: no piece is left, the original is intact.
+cut_setup; echo 2 > "$STUB/cut_fail"
+has "cut: a failing ffmpeg is a failed cut" "$(run_args cut "$O" "$M1" "$M2" "$M3")" "verdict=CUT_FAILED"
+same "cut: a failed cut leaves only the original" "$(ls "$REC_DIR" | tr '\n' '|')" "2026-10-07_08-58 Rec.mkv|2026-10-07_08-58 Rec.mkv.sha256|2026-10-07_08-58 Rec.mkv.start|"
+sha_check "$O" && ok "cut: a failed cut leaves the original's hash checking" || fail "cut: a failed cut leaves the original's hash checking"
+cut_setup; conf "UI_LANGUAGE='en'"
+has "cut speaks English too" "$(run_args cut "$O" "$M1" "$M2")" "CUT INTO 2 FILES"
+
+# -------------------------------------------------------------- open-link ---
+# #20: a calendar meeting opens in a clean browser window. Old meeting tabs are
+# closed BACK TO FRONT (the browser numbers tabs by position: closing tab 2
+# first turns tab 3 into tab 2 and the wrong tab goes), and with OPEN_LINK off
+# nothing is opened or closed. The osascript and open doubles write down every
+# close and open, in order.
+LINK="https://meet.google.com/abc-defg-hij"
+# Window 1: mail, an old Meet, the docs, an old Zoom. Window 2: an old Teams,
+# a search. Window 3: an old Webex alone.
+open_setup() {
+  scenario
+  printf '1\t1\thttps://mail.google.com/mail/u/0/\n1\t2\thttps://meet.google.com/old-room-xyz\n1\t3\thttps://docs.example.com/d/1\n1\t4\thttps://us02web.zoom.us/j/123456789?pwd=x\n2\t1\thttps://teams.microsoft.com/l/meetup-join/19%%3ameeting_a\n2\t2\thttps://www.google.com/search?q=meet\n3\t1\thttps://acme.webex.com/meet/someone\n' > "$STUB/tabs"
+}
+BACK_TO_FRONT="close window 3 tab 1|close window 2 tab 1|close window 1 tab 4|close window 1 tab 2|open -na Google Chrome --args --new-window $LINK|"
+open_setup; conf "OPEN_LINK='1'"
+S=$(run_args open-link "$LINK")
+has "open-link: opens the meeting and says how many tabs it closed" "$S" "#state verdict=OPENED opened=1 closed=4"
+same "open-link: old meeting tabs closed back to front, then the link in a new window" "$(tr '\n' '|' < "$STUB/browser-log")" "$BACK_TO_FRONT"
+has "open-link: the verdict is in words first" "$(printf '%s\n' "$S" | head -1)" "REUNIÃO ABERTA"
+# Off (the default, and anything but 1): nothing opened, nothing closed.
+open_setup
+has "open-link: off by default" "$(run_args open-link "$LINK")" "#state verdict=OPEN_LINK_OFF opened=0 closed=0"
+[ -e "$STUB/browser-log" ] && fail "open-link: off opens and closes nothing" "$(tr '\n' '|' < "$STUB/browser-log")" || ok "open-link: off opens and closes nothing"
+open_setup; conf "OPEN_LINK='yes'"
+run_args open-link "$LINK" >/dev/null
+[ -e "$STUB/browser-log" ] && fail "open-link: only OPEN_LINK=1 turns it on" "$(tr '\n' '|' < "$STUB/browser-log")" || ok "open-link: only OPEN_LINK=1 turns it on"
+# The same room already open (someone joined early) is kept, and not opened twice.
+open_setup; conf "OPEN_LINK='1'"; printf '2\t3\thttps://MEET.google.com/abc-defg-hij?authuser=0\n' >> "$STUB/tabs"
+has "open-link: the same meeting already open is kept" "$(run_args open-link "$LINK")" "#state verdict=ALREADY_OPEN opened=0 closed=4"
+lacks "open-link: the meeting already open is neither closed nor opened again" "$(cat "$STUB/browser-log")" "tab 3"
+lacks "open-link: no second window for a meeting already open" "$(cat "$STUB/browser-log")" "open -na"
+# Not a meeting link: nothing opened or closed.
+open_setup; conf "OPEN_LINK='1'"
+has "open-link: refuses what is not a meeting link" "$(run_args open-link "file:///etc/passwd")" "verdict=BAD_LINK"
+has "open-link: refuses a meeting look-alike" "$(run_args open-link "https://meet.google.com.evil.example/abc-defg-hij")" "verdict=BAD_LINK"
+[ -e "$STUB/browser-log" ] && fail "open-link: a refused link opens and closes nothing" || ok "open-link: a refused link opens and closes nothing"
+# Browser not running: nothing to close, the link still opens.
+open_setup; conf "OPEN_LINK='1'"; rm -f "$STUB/tabs"
+has "open-link: with the browser closed it just opens" "$(run_args open-link "$LINK")" "verdict=OPENED opened=1 closed=0"
+open_setup; conf "OPEN_LINK='1'" "OPEN_BROWSER='Microsoft Edge'" "UI_LANGUAGE='en'"; echo 1 > "$STUB/open_rc"
+S=$(run_args open-link "$LINK")
+has "open-link: a browser that does not open is said" "$S" "verdict=OPEN_FAILED opened=0 closed=4"
+has "open-link: OPEN_BROWSER picks the browser" "$(cat "$STUB/browser-log")" "open -na Microsoft Edge --args --new-window $LINK"
+has "open-link speaks English too" "$S" "COULD NOT OPEN THE MEETING"
+# The mutants the issue asks for, on copies of the script: closing front to
+# back, and opening with the switch off, must each fail the bench.
+MUT="$ROOT/ipsio-open-mutant.sh"
+if grep -qF 'sort -k1,1nr -k2,2nr' "$SCRIPT"; then
+  sed 's/sort -k1,1nr -k2,2nr/sort -k1,1n -k2,2n/' "$SCRIPT" > "$MUT"
+  open_setup; conf "OPEN_LINK='1'"
+  env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" STUB="$STUB" TMPDIR="$ROOT" bash "$MUT" open-link "$LINK" >/dev/null 2>&1
+  if [ "$(tr '\n' '|' < "$STUB/browser-log" 2>/dev/null)" = "$BACK_TO_FRONT" ]; then fail "open-link: closing front to back fails the bench" "$(tr '\n' '|' < "$STUB/browser-log")"
+  elif grep -q '^close' "$STUB/browser-log" 2>/dev/null; then ok "open-link: closing front to back fails the bench"
+  else fail "open-link: closing front to back fails the bench" "the mutant closed nothing"; fi
+else
+  fail "open-link: closing front to back fails the bench" "the snippet 'sort -k1,1nr -k2,2nr' is no longer in ipsio.sh"
+fi
+if grep -qF 'if [ "${OPEN_LINK:-0}" != 1 ]; then' "$SCRIPT"; then
+  sed 's/if \[ "${OPEN_LINK:-0}" != 1 \]; then/if false; then/' "$SCRIPT" > "$MUT"
+  open_setup
+  env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" STUB="$STUB" TMPDIR="$ROOT" bash "$MUT" open-link "$LINK" >/dev/null 2>&1
+  [ -e "$STUB/browser-log" ] && ok "open-link: opening with the switch off fails the bench" || fail "open-link: opening with the switch off fails the bench" "the mutant opened nothing"
+else
+  fail "open-link: opening with the switch off fails the bench" "the OPEN_LINK switch is no longer in ipsio.sh"
+fi
+
+# ------------------------------------------------------------- transcribe ---
+# #15: transcribe.sh, from the POST_RECORDING hook, takes each side out of its
+# own track (ffmpeg -map 0:a:N -c copy: meeting 0:a:1 = the others, 0:a:2 =
+# you; class 0:a:0) and hands it to the engine (TRANSCRIBE_COMMAND, a double
+# here that answers "spoken words zqxw on track N"). A transcript missing a side
+# is never written, and the panel signal gets the event, never the text.
+TRANSCRIBER="$HERE/../transcribe.sh"
+cat > "$ROOT/engine.sh" <<'EOF2'
+#!/bin/bash
+# Engine double: $STUB/engine_fail or $STUB/engine_empty name the track
+# ("track 2") it fails on or answers nothing for.
+c=$(cat "$1"); echo "$c" >> "$STUB/engine-log"
+[ "$(cat "$STUB/engine_fail" 2>/dev/null)" = "$c" ] && exit 3
+[ "$(cat "$STUB/engine_empty" 2>/dev/null)" = "$c" ] && exit 0
+echo "spoken words zqxw on $c"
+EOF2
+chmod +x "$ROOT/engine.sh"
+# tr_setup: a saved meeting recording, hashed and read-only, and a conf with the
+# engine and a panel (the curl double keeps every body in $STUB/bodies).
+tr_setup() {
+  scenario; mkdir -p "$REC_DIR"
+  conf "TRANSCRIBE_COMMAND='$ROOT/engine.sh'" "PROJETOS_SINAL_URL='http://panel.invalid'" "PROJETOS_SINAL_SECRET='s3cr3t'"
+  TF="$REC_DIR/2026-10-07_09-00 Zqxwv Meeting.mkv"; TT="$REC_DIR/2026-10-07_09-00 Zqxwv Meeting.transcript.md"
+  printf 'recording' > "$TF"
+  printf '%s  %s\n' "$(openssl dgst -sha256 -r "$TF" | awk '{print $1}')" "$(basename "$TF")" > "$TF.sha256"
+  chmod a-w "$TF" "$TF.sha256"; TSUM=$(awk '{print $1}' "$TF.sha256")
+}
+tr_run() { env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" STUB="$STUB" TMPDIR="$ROOT" IPSIO_SCRIPT="$SCRIPT" bash "${2:-$TRANSCRIBER}" "$1" 2>&1; }
+OTHERS_PT="## Os outros (som do computador, faixa 2)"; ME_PT="## Você (microfone, faixa 3)"
+
+tr_setup
+S=$(tr_run "$TF")
+has "transcribe: a meeting is transcribed, both sides" "$S" "#state verdict=TRANSCRIBED mode=meeting sides=2"
+same "transcribe: each side is its own track, copied (0:a:1 the others, 0:a:2 you), never the mix" \
+  "$(sed -E 's/.*(-map 0:a:[0-9]+ -c copy).*/\1/' "$STUB/extract-args" | tr '\n' '|')" "-map 0:a:1 -c copy|-map 0:a:2 -c copy|"
+same "transcribe: the engine runs once per side" "$(tr '\n' '|' < "$STUB/engine-log")" "track 1|track 2|"
+T=$(cat "$TT" 2>/dev/null)
+has "transcribe: the others' side, from track 2" "$T" "$OTHERS_PT
+
+spoken words zqxw on track 1"
+has "transcribe: your side, from track 3" "$T" "$ME_PT
+
+spoken words zqxw on track 2"
+B=$(cat "$STUB/bodies" 2>/dev/null)
+has "transcribe: the panel gets reuniao_transcrita" "$B" '"metrica":"reuniao_transcrita","valor":1,'
+has "transcribe: with the recording's own ref and idempotencia" "$B" "\"idempotencia\":\"ipsio:reuniao_transcrita:$TSUM\""
+has "transcribe: a meeting is alvo reuniao" "$B" '"alvo":"reuniao"'
+lacks "transcribe: the transcript text never goes in the signal" "$B" "zqxw"
+lacks "transcribe: the title never goes in the signal" "$B" "Zqxwv"
+same "transcribe: the original is untouched" "$(cat "$TF")" "recording"
+[ -n "$(find "$TF" -perm /222 2>/dev/null)" ] && fail "transcribe: the original stays read-only" || ok "transcribe: the original stays read-only"
+same "transcribe: the work folder is cleaned up" "$(find "$ROOT/home/.ipsio" -name 'transcribe.*' | wc -l | tr -d ' ')" "0"
+# One side missing: the engine fails on yours, or answers nothing for theirs.
+tr_setup; echo "track 2" > "$STUB/engine_fail"
+has "transcribe: your side failing leaves it incomplete" "$(tr_run "$TF")" "#state verdict=TRANSCRIPT_INCOMPLETE mode=meeting missing=me sides=1"
+[ -e "$TT" ] && fail "transcribe: no transcript is written without your side" "$(cat "$TT")" || ok "transcribe: no transcript is written without your side"
+lacks "transcribe: an incomplete transcript is not signalled" "$(cat "$STUB/bodies" 2>/dev/null)" "reuniao_transcrita"
+tr_setup; echo "track 1" > "$STUB/engine_empty"
+has "transcribe: no text for the others leaves it incomplete" "$(tr_run "$TF")" "missing=others"
+[ -e "$TT" ] && fail "transcribe: no transcript is written without the others' side" || ok "transcribe: no transcript is written without the others' side"
+# The mutant the issue asks for: a transcriber that writes what it has even
+# with a side missing must fail the bench.
+MUT="$ROOT/transcribe-one-side.sh"
+if grep -qF 'if [ -n "$missing" ]; then' "$TRANSCRIBER"; then
+  sed 's/if \[ -n "\$missing" \]; then/if false; then/' "$TRANSCRIBER" > "$MUT"
+  tr_setup; echo "track 2" > "$STUB/engine_fail"; tr_run "$TF" "$MUT" >/dev/null
+  if [ -e "$TT" ]; then ok "transcribe: a transcript missing one side fails the bench"
+  else fail "transcribe: a transcript missing one side fails the bench" "the mutant wrote: $(cat "$TT" 2>/dev/null | tr '\n' '|')"; fi
+else
+  fail "transcribe: a transcript missing one side fails the bench" "the snippet 'if [ -n \"\$missing\" ]; then' is no longer in transcribe.sh"
+fi
+# Class: one track, the computer, alvo aula.
+tr_setup; echo 1 > "$STUB/audio_tracks"; conf "TRANSCRIBE_COMMAND='$ROOT/engine.sh'" "PROJETOS_SINAL_URL='http://panel.invalid'" "PROJETOS_SINAL_SECRET='s3cr3t'" "UI_LANGUAGE='en'"
+has "transcribe: a class has one side, the computer" "$(tr_run "$TF")" "verdict=TRANSCRIBED mode=class sides=1"
+has "transcribe: from track 0:a:0" "$(cat "$STUB/extract-args")" "-map 0:a:0 -c copy"
+has "transcribe: headings in English too" "$(cat "$TT")" "## Computer sound (track 1)"
+has "transcribe: a class is alvo aula" "$(cat "$STUB/bodies")" '"alvo":"aula"'
+# Refusals.
+tr_setup; echo 2 > "$STUB/audio_tracks"
+has "transcribe: a layout Ipsio does not record is refused" "$(tr_run "$TF")" "verdict=UNKNOWN_TRACKS tracks=2"
+tr_setup; conf
+has "transcribe: without TRANSCRIBE_COMMAND nothing runs" "$(tr_run "$TF")" "verdict=NO_ENGINE"
+[ -e "$STUB/extract-args" ] && fail "transcribe: without an engine no track is taken out" || ok "transcribe: without an engine no track is taken out"
+tr_setup; conf "TRANSCRIBE_COMMAND='$ROOT/engine.sh'" "PROJETOS_SINAL_DESLIGADO='1'"
+has "transcribe: the panel's kill switch does not stop the transcript" "$(tr_run "$TF")" "verdict=TRANSCRIBED"
+[ -e "$STUB/bodies" ] && fail "transcribe: the kill switch sends nothing" || ok "transcribe: the kill switch sends nothing"
+# Through the hook: a meeting recorded and stopped is transcribed by itself.
+scenario; conf "MODE='meeting'" "TRANSCRIBE_COMMAND='$ROOT/engine.sh'" "POST_RECORDING='bash $TRANSCRIBER'"
+run start >/dev/null; S=$(run stop)
+F=$(printf '%s\n' "$S" | sed -n 's/^#state .* file=//p')
+for _ in $(seq 1 40); do [ -e "${F%.*}.transcript.md" ] && break; sleep 0.5; done
+has "transcribe: the POST_RECORDING hook transcribes each saved meeting" "$(cat "${F%.*}.transcript.md" 2>/dev/null)" "$ME_PT"
+has "transcribe: its run goes to the hook's log" "$(cat "$ROOT/home/.ipsio/post-recording.log" 2>/dev/null)" "verdict=TRANSCRIBED"
+
 # ---------------------------------------------------------- pure functions ---
 # shellcheck source=/dev/null
 IPSIO_ONLY_FUNCTIONS=1 HOME="$ROOT/home" . "$SCRIPT"
@@ -617,11 +931,32 @@ grep -qF 'let alarm = verdict == "NO_SOUND" && silentSeconds >= silenceThreshold
 grep -qF 'let micAlarm = meeting && micSilence >= silenceThreshold' "$APP" && ok "the microphone alarm fires at the threshold" || fail "the microphone alarm fires at the threshold"
 HOOKS=$(awk '/func [A-Za-z]+\(/{ match($0, /func [A-Za-z]+/); f=substr($0, RSTART+5, RLENGTH-5) }
   /hookAlarm\("/{ match($0, /hookAlarm\("[a-z_]+"/); print f ":" substr($0, RSTART+11, RLENGTH-12) }' "$APP" | tr '\n' ' ')
-same "ON_ALARM is called by the watcher and by each level alarm" "$HOOKS" "tick:died applyLevel:silence applyLevel:microphone reportMissed:missed startCalendar:not_started startCalendar:not_started preflightCalendar:preflight "
+same "ON_ALARM is called by the watcher, each level alarm and the calendar" "$HOOKS" "tick:died applyLevel:silence applyLevel:microphone reportMissed:missed startCalendar:not_started startCalendar:not_started preflightCalendar:preflight openLinkCalendar:open_failed "
 # #9: the preflight runs on the tick right after the calendar decision, and
 # the doctor it runs is in the mode the calendar records in.
 grep -A1 '^        decideCalendar()$' "$APP" | grep -qF 'preflightCalendar()' && ok "the preflight runs on every tick" || fail "the preflight runs on every tick"
 grep -qF 'self.run("doctor", env: ["IPSIO_MODE": mode])' "$APP" && ok "the preflight doctor runs in the calendar's mode" || fail "the preflight doctor runs in the calendar's mode"
+# #20: the app opens the link only with OPEN_LINK=1, on every tick, through
+# the script (whose closing order the bench above proves).
+grep -A1 '^        preflightCalendar()$' "$APP" | grep -qF 'openLinkCalendar()' && ok "open-link is decided on every tick" || fail "open-link is decided on every tick"
+grep -A1 'func openLinkCalendar() {' "$APP" | grep -qF 'guard readConf()["OPEN_LINK"] == "1" else { return }' && ok "the app opens no link unless OPEN_LINK=1" || fail "the app opens no link unless OPEN_LINK=1"
+grep -A1 'DispatchQueue.global().async {' "$APP" | grep -qF 'let r = self.run("open-link", [m.link])' && ok "the app opens the link through ipsio.sh open-link, off the main thread" || fail "the app opens the link through ipsio.sh open-link, off the main thread"
+# #18: OPEN_FAILED must reach a person (alert) and ON_ALARM, not only the
+# script's log line. open_failed_heard <app source>: openLinkCalendar reads the
+# verdict and, on OPEN_FAILED, runs the hook and the alert. The real app passes;
+# a copy that only runs open-link (the code before #18) must fail.
+open_failed_heard() {
+  local f; f=$(awk '/func openLinkCalendar\(\)/{on=1} on&&/^    }$/{print; exit} on' "$1")
+  printf '%s\n' "$f" | grep -qF 'guard s.state["verdict"] == "OPEN_FAILED" else { return }' &&
+  printf '%s\n' "$f" | grep -qF 'self.hookAlarm("open_failed", file: Schedule.stamp(m.start))' &&
+  printf '%s\n' "$f" | grep -qF 'self.alert(s.title, m.title + "\n" + s.body)'
+}
+open_failed_heard "$APP" && ok "a link that did not open gives the alert and the open_failed alarm" || fail "a link that did not open gives the alert and the open_failed alarm"
+awk '/func openLinkCalendar\(\)/{on=1} on&&/DispatchQueue.global\(\).async \{$/{print "        DispatchQueue.global().async { _ = self.run(\"open-link\", [m.link]) }"; skip=1; next}
+  skip&&/^    }$/{skip=0; on=0} skip{next} {print}' "$APP" > "$ROOT/Ipsio-log-only.swift"
+grep -qF '_ = self.run("open-link", [m.link]) }' "$ROOT/Ipsio-log-only.swift" || fail "the log-only mutant was built" "the openLinkCalendar block changed shape"
+open_failed_heard "$ROOT/Ipsio-log-only.swift" && fail "an app that only logs OPEN_FAILED fails the bench" || ok "an app that only logs OPEN_FAILED fails the bench"
+grep -qF 'lead: minutes("OPEN_LINK_BEFORE_MIN", 1)' "$APP" && ok "the link opens OPEN_LINK_BEFORE_MIN (1) minute before" || fail "the link opens OPEN_LINK_BEFORE_MIN (1) minute before"
 # #6: the extension reads the COMPUTER meter (`silence` of `level`), never the
 # microphone's mic_silence, and is asked only when no other meeting is the
 # target, so the next meeting always takes over.

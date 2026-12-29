@@ -372,6 +372,17 @@ struct ScheduleTests {
         check(pfDue("2026-10-07 18:50", skip: ["eve"]) == "-", "preflight: a skipped meeting is not checked")
         check(pfDue("2026-10-07 18:46", [pfEve, pfEarly]) == "early", "preflight: the earliest meeting first")
         check(pfDue("2026-10-07 18:50", lead: 0) == "-", "preflight: CALENDAR_PREFLIGHT_MIN=0 turns it off")
+        // #20: the link opens a minute before the start, once, never without a link.
+        let olA = Meeting(id: "olA", title: "A", start: at("2026-10-07 19:00"), end: at("2026-10-07 20:00"), link: "https://meet.google.com/abc-defg-hij", source: "ics")
+        let olB = Meeting(id: "olB", title: "B", start: at("2026-10-07 19:00"), end: at("2026-10-07 20:00"), link: "", source: "list")
+        func olDue(_ t: String, skip: Set<String> = [], done: Set<String> = []) -> String {
+            Schedule.openDue(now: at(t), meetings: [olB, olA], skipped: skip, opened: done, lead: 60)?.id ?? "-"
+        }
+        check(olDue("2026-10-07 18:58") == "-", "open link: two minutes before, not yet")
+        check(olDue("2026-10-07 18:59") == "olA", "open link: one minute before the start")
+        check(olDue("2026-10-07 19:01") == "-", "open link: a minute after the start it is too late")
+        check(olDue("2026-10-07 18:59", done: ["olA"]) == "-", "open link: once per meeting")
+        check(olDue("2026-10-07 18:59", skip: ["olA"]) == "-", "open link: a skipped meeting does not open")
         let pfOk = ["verdict": "SETUP_OK", "missing": "", "free_gb": "500", "min_free_gb": "20"]
         func pfProbs(_ st: [String: String], _ m: Meeting? = nil, stale: Bool = false) -> [String] {
             Schedule.preflightProblems(state: st, meeting: m ?? pfEve, stale: stale)

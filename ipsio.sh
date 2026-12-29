@@ -1,8 +1,9 @@
 #!/bin/bash
 # ipsio.sh: records the SCREEN + the COMPUTER SOUND (through BlackHole) and,
 # in meeting mode, the MICROPHONE too, into a single .mkv.
-# Usage: start | level | check | status | stop | test | doctor | alarm | folder |
-#        title | output | device | language | mode | microphone
+# Usage: start | level | check | status | stop | test | doctor | alarm | cut |
+#        open-link |
+#        folder | title | output | device | language | mode | microphone
 #
 # Every recording rule lives here; the Ipsio app only calls subcommands and
 # shows their output. Output speaks in two layers: first line = the verdict in
@@ -149,6 +150,21 @@ t() {
     doctor_calendar) echo "OK  calendar: $1";;
     doctor_no_autologin) echo "!   automatic login is off: after a restart (update, power cut) the Mac waits at the login window and nothing records until someone logs in. System Settings > Users & Groups > Automatically log in as (needs FileVault off).";;
     doctor_other_recorder) echo "!   another recorder is running (pid $1): two programs reading BlackHole at once can leave one of them silent. Stop it before Ipsio records.";;
+    cut_usage) echo "usage: ipsio.sh cut <recording> ['YYYY-MM-DD HH:MM HH:MM Name' ...]   (no meetings: $DIR/calendar.txt; '-': read them from stdin)";;
+    cut_no_file) echo "FILE NOT FOUND"; echo "There is no recording at $1.";;
+    cut_no_start) echo "START UNKNOWN"; echo "$1 has no .start next to it and its name does not begin with YYYY-MM-DD_HH-MM: without the wall-clock start the cut would land on the wrong second.";;
+    cut_bad_entry) echo "MEETING NOT UNDERSTOOD"; echo "This line is not 'YYYY-MM-DD HH:MM HH:MM Name': $1. Nothing was cut.";;
+    cut_nothing) echo "NOTHING TO CUT"; echo "Fewer than two of the meetings given fall inside $1 ($2 found), so it stays one file.";;
+    cut_failed) echo "CUT FAILED"; echo "ffmpeg could not write $1. The pieces of this run were removed; the original is untouched.";;
+    cut_done) echo "CUT INTO $1 FILES"; echo "One file per meeting, next to the original, copied without re-encoding, each with its .sha256 and .start. The original is untouched.";;
+    cut_piece) echo "  $1  (from $2${3:+ to $3} of the original)";;
+    detail_cut) echo "cut at $1 s; start taken from the $2";;
+    open_link_usage) echo "usage: ipsio.sh open-link <meeting link>";;
+    open_link_off) echo "OPENING LINKS IS OFF"; echo "Nothing was opened. Set OPEN_LINK='1' in $CONF to open each calendar meeting a minute before it starts.";;
+    open_link_bad) echo "NOT A MEETING LINK"; echo "Only Meet, Zoom, Teams and Webex links are opened. Nothing was opened or closed.";;
+    open_link_done) echo "MEETING OPENED"; echo "The link was opened in a new $OPEN_BROWSER window; $1 old meeting tab(s) were closed first.";;
+    open_link_already) echo "MEETING ALREADY OPEN"; echo "This meeting is already open in $OPEN_BROWSER: it was left as it was. $1 other meeting tab(s) were closed.";;
+    open_link_failed) echo "COULD NOT OPEN THE MEETING"; echo "$OPEN_BROWSER did not open the link. Open it by hand.";;
   esac; else case "$k" in
     already_recording) echo "JÁ ESTÁ GRAVANDO"; echo "Há uma gravação em andamento. Pare antes de começar outra.";;
     no_blackhole) echo "SEM BLACKHOLE"; echo "O driver de áudio BlackHole não aparece nos dispositivos. Rode o install.sh de novo ou reinicie o Mac.";;
@@ -214,6 +230,21 @@ t() {
     doctor_calendar) echo "OK  agenda: $1";;
     doctor_no_autologin) echo "!   o login automático está desligado: depois de um reinício (atualização, queda de energia) o Mac para na tela de login e nada grava até alguém entrar. Ajustes do Sistema > Usuários e Grupos > Iniciar sessão automaticamente como (exige o FileVault desligado).";;
     doctor_other_recorder) echo "!   outro gravador está rodando (pid $1): dois programas lendo o BlackHole ao mesmo tempo podem deixar um deles mudo. Pare-o antes de o Ipsio gravar.";;
+    cut_usage) echo "uso: ipsio.sh cut <gravação> ['AAAA-MM-DD HH:MM HH:MM Nome' ...]   (sem reuniões: $DIR/calendar.txt; '-': lê da entrada padrão)";;
+    cut_no_file) echo "ARQUIVO NÃO ENCONTRADO"; echo "Não há gravação em $1.";;
+    cut_no_start) echo "INÍCIO DESCONHECIDO"; echo "$1 não tem um .start ao lado e o nome não começa com AAAA-MM-DD_HH-MM: sem o início no relógio o corte cairia no segundo errado.";;
+    cut_bad_entry) echo "REUNIÃO NÃO ENTENDIDA"; echo "Esta linha não está no formato 'AAAA-MM-DD HH:MM HH:MM Nome': $1. Nada foi cortado.";;
+    cut_nothing) echo "NADA A CORTAR"; echo "Menos de duas das reuniões informadas caem dentro de $1 (achei $2), então ele fica um arquivo só.";;
+    cut_failed) echo "O CORTE FALHOU"; echo "O ffmpeg não conseguiu escrever $1. Os pedaços desta rodada foram apagados; o original está intacto.";;
+    cut_done) echo "CORTADO EM $1 ARQUIVOS"; echo "Um arquivo por reunião, ao lado do original, copiados sem recodificar, cada um com o seu .sha256 e .start. O original está intacto.";;
+    cut_piece) echo "  $1  (de $2${3:+ até $3} do original)";;
+    detail_cut) echo "cortes em $1 s; início tirado do $2";;
+    open_link_usage) echo "uso: ipsio.sh open-link <link da reunião>";;
+    open_link_off) echo "ABRIR O LINK ESTÁ DESLIGADO"; echo "Nada foi aberto. Ponha OPEN_LINK='1' em $CONF para abrir cada reunião da agenda um minuto antes do início.";;
+    open_link_bad) echo "NÃO É LINK DE REUNIÃO"; echo "Só links do Meet, Zoom, Teams e Webex são abertos. Nada foi aberto nem fechado.";;
+    open_link_done) echo "REUNIÃO ABERTA"; echo "O link foi aberto numa janela nova do $OPEN_BROWSER; antes, $1 aba(s) de reunião antiga(s) foram fechadas.";;
+    open_link_already) echo "A REUNIÃO JÁ ESTÁ ABERTA"; echo "Esta reunião já está aberta no $OPEN_BROWSER: ficou como estava. $1 outra(s) aba(s) de reunião foram fechadas.";;
+    open_link_failed) echo "NÃO CONSEGUI ABRIR A REUNIÃO"; echo "O $OPEN_BROWSER não abriu o link. Abra à mão.";;
   esac; fi
 }
 
@@ -330,6 +361,11 @@ after_save() {
   (
     sum=$(sha256_of "$f")
     if [ -n "$sum" ]; then printf '%s  %s\n' "$sum" "$(basename "$f")" > "$f.sha256.tmp" && mv -f "$f.sha256.tmp" "$f.sha256"; fi
+    # The original is evidence (R7): once hashed, it, its hash and its start
+    # time become read-only, so nothing trims or re-muxes it in place; tools,
+    # the hook included, work on copies. The Trash still takes it.
+    [ -n "$sum" ] && chmod a-w "$f" "$f.sha256" 2>/dev/null
+    [ -e "$f.start" ] && chmod a-w "$f.start" 2>/dev/null
     # A failing signal never touches the video nor stops the hook.
     signal_recording "$f" "$sum" "${2:-}" "${3:-class}" || true
     if [ -n "${POST_RECORDING:-}" ]; then
@@ -345,9 +381,10 @@ after_save() {
 # sound for 90 s), microphone (a dead microphone for 90 s), died (the
 # recorder stopped by itself), not_started (a calendar meeting did not start
 # recording: permission missing or the start refused), missed (a calendar
-# meeting passed while the app was not running, #3) or preflight (15 minutes
-# before a calendar meeting, a check found what would refuse or cut it, #9).
-# For the last three there is no file: $2 is the meeting start, 2026-10-07_08-58, the form recording
+# meeting passed while the app was not running, #3), preflight (15 minutes
+# before a calendar meeting, a check found what would refuse or cut it, #9) or
+# open_failed (with OPEN_LINK=1, open-link could not open the meeting's link,
+# #18). For the last four there is no file: $2 is the meeting start, 2026-10-07_08-58, the form recording
 # names begin with. The hook gets the reason as $1 and the
 # recording, when known, as $2 (a phone notification or a page plugs in here:
 # nobody may be at the Mac to see the yellow icon). Same rules as
@@ -367,9 +404,11 @@ on_alarm() {
 # Optional: after each saved recording, one line per measure goes to the
 # panel of the office that runs Ipsio (POST <PROJETOS_SINAL_URL>/projetos/sinal,
 # header X-Projetos-Secret). Three measures, tipo=operacao:
-#   reuniao_gravada  = 1 per saved recording;
-#   minutos_gravados = its length in minutes (from the ffprobe that stop ran).
-# No reuniao_transcrita: Ipsio does not transcribe (docs/DESIGN.md).
+#   reuniao_gravada    = 1 per saved recording;
+#   minutos_gravados   = its length in minutes (from the ffprobe that stop ran);
+#   reuniao_transcrita = 1 when transcribe.sh (the optional POST_RECORDING
+#                        transcriber, #15) got the text of every side. Only the
+#                        event: the transcript has no field here and never leaves.
 #
 # What never leaves: the file name, the title, the folder. The title carries
 # the meeting name, and a meeting name may carry a person's name. The only
@@ -448,14 +487,13 @@ signal_enqueue() {
 }
 # signal_recording <file> <hex sha> <duration in seconds> <mode>: the measures
 # of one saved recording, queued and then drained.
-signal_recording() {
-  local name mode alvo meta cnj salted min
-  if [ "${PROJETOS_SINAL_DESLIGADO:-}" = 1 ]; then signal_log "off (PROJETOS_SINAL_DESLIGADO=1): nothing queued"; return 0; fi
-  [ -n "$2" ] || { signal_log "not queued: no hash"; return 1; }
-  name=$(basename "$1")
-  mode="${4:-class}"; if [ "$mode" = meeting ]; then alvo=reuniao; else alvo=aula; fi
+# signal_target <file name> <mode>: sets alvo and meta for a recording's
+# measures (every measure of one recording carries the same ones).
+signal_target() {
+  local cnj salted mode="$2"
+  if [ "$mode" = meeting ]; then alvo=reuniao; else alvo=aula; fi
   meta="{\"modo\":\"$mode\"}"
-  cnj=$(cnj_in "$name")
+  cnj=$(cnj_in "$1")
   if [ -n "$cnj" ]; then
     if [ -n "${PROJETOS_SINAL_SAL:-}" ]; then
       salted=$(printf '%s%s' "$PROJETOS_SINAL_SAL" "$cnj" | sha256_of -)
@@ -464,9 +502,30 @@ signal_recording() {
       signal_log "no caso_hash: the name has a lawsuit number but PROJETOS_SINAL_SAL is not set"
     fi
   fi
+}
+signal_recording() {
+  local name alvo meta min
+  if [ "${PROJETOS_SINAL_DESLIGADO:-}" = 1 ]; then signal_log "off (PROJETOS_SINAL_DESLIGADO=1): nothing queued"; return 0; fi
+  [ -n "$2" ] || { signal_log "not queued: no hash"; return 1; }
+  name=$(basename "$1")
+  signal_target "$name" "${4:-class}"
   signal_enqueue "$2" reuniao_gravada 1 "$alvo" "$meta" "$name"
   min=$(awk -v d="${3:-}" 'BEGIN { if (d + 0 > 0) printf "%.1f", d / 60 }')
   if [ -n "$min" ]; then signal_enqueue "$2" minutos_gravados "$min" "$alvo" "$meta" "$name"; else signal_log "no minutos_gravados: no duration"; fi
+  signal_drain
+}
+# signal_transcribed <file> <hex sha> <mode>: reuniao_transcrita (1), queued
+# and drained, for a recording whose every side was transcribed. Called by
+# transcribe.sh, never by stop. The same ref, alvo and meta as the recording's
+# reuniao_gravada, so the panel pairs them. It takes no text: the transcript,
+# like the title and the file name, has no way into the signal.
+signal_transcribed() {
+  local name alvo meta
+  if [ "${PROJETOS_SINAL_DESLIGADO:-}" = 1 ]; then signal_log "off (PROJETOS_SINAL_DESLIGADO=1): reuniao_transcrita not queued"; return 0; fi
+  [ -n "$2" ] || { signal_log "not queued: no hash"; return 1; }
+  name=$(basename "$1")
+  signal_target "$name" "${3:-class}"
+  signal_enqueue "$2" reuniao_transcrita 1 "$alvo" "$meta" "$name"
   signal_drain
 }
 # signal_drain: sends what is queued. Prints nothing; the log says it all.
@@ -588,6 +647,205 @@ doctor() {
   state verdict=SETUP_OK mode="$MODE" missing= ok="$okk" calendar="${cal:-none}" warn="$warn" free_gb="${FREE:-}" min_free_gb="$MIN_GB"
 }
 
+# ------------------------------------------------------------------- cut ---
+# cut <recording> [meeting...]: one recording that ran across back-to-back
+# meetings (a manual one, or a calendar one that someone kept going) becomes
+# one file per meeting, next to it. The original is evidence (R7): it is only
+# read, never renamed, trimmed or re-muxed; it stays read-only, with its hash.
+# - Meetings: lines "YYYY-MM-DD HH:MM HH:MM Name" (calendar.txt, and what
+#   CALENDAR_COMMAND prints), as arguments; none given, $DIR/calendar.txt; "-"
+#   reads them from stdin. A line as ipsio-calendar prints it
+#   ("YYYY-MM-DD HH:MM - HH:MM  Name  [list]") works too. A line not
+#   understood refuses the whole cut: a skipped meeting would move a cut.
+# - Where: the recording's wall-clock start to the second comes from its
+#   .start (#8); without one, from the name (YYYY-MM-DD_HH-MM, to the minute).
+#   Only meetings inside the recording count. Between two of them the cut is at
+#   max(end of the first, start of the next): back-to-back meetings cut at the
+#   shared minute, an overlapping one takes over at the first one's end (as the
+#   calendar does when recording), and a gap stays with the first (a meeting
+#   that ran late). A meeting entirely inside another one is no cut. The first
+#   piece starts at 0 and the last one runs to the end: margins are kept.
+# - How: ffmpeg -ss <s> -to <s> -i <original> -map 0 -c copy. No re-encoding
+#   (every track, same quality, seconds per hour of video); a copy can only
+#   start at a keyframe, so each piece may begin up to one keyframe early.
+#   Nothing is lost at the cut; a second or two may appear in both pieces.
+# - Each piece is named as a recording ("YYYY-MM-DD_HH-MM Name.mkv", the minute
+#   it starts), gets its own .start and .sha256 and becomes read-only. No hook
+#   and no panel signal: the minutes were already reported with the original.
+# Date arithmetic is in awk on the wall-clock numbers (no GNU or BSD date
+# flags), in the zone of the .start, the same as the calendar's.
+cut_rec() {
+  local A="$1" dir base ext st from off dur entries plan
+  [ -n "$A" ] || { t cut_usage; state verdict=BAD_CUT; return 1; }
+  shift
+  [ -f "$A" ] || { t cut_no_file "$A"; state verdict=NO_FILE file="$A"; return 1; }
+  [ -d "$DIR" ] || (umask 077; mkdir -p "$DIR")
+  dir=$(dirname "$A"); base=$(basename "$A"); ext="${base##*.}"; [ "$ext" != "$base" ] || ext=mkv
+  st=$(head -1 "$A.start" 2>/dev/null)
+  if printf '%s' "$st" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}|Z)$'; then
+    from=start; off="${st:19}"; st="${st:0:19}"
+  elif st=$(printf '%s' "$base" | grep -oE '^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}'); then
+    from=name; st="${st:0:10}T${st:11:2}:${st:14:2}:00"
+    off=$(date +%z | sed -E 's/([+-][0-9]{2})([0-9]{2})$/\1:\2/')
+  else
+    t cut_no_start "$base"; state verdict=NO_START file="$A"; return 1
+  fi
+  dur=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$A" 2>/dev/null | head -1)
+  if ! printf '%s' "$dur" | grep -qE '^[0-9]+(\.[0-9]+)?$' || awk "BEGIN{exit !($dur <= 0)}"; then
+    t does_not_open "$base" "$(size_of "$A")"; state verdict=DOES_NOT_OPEN file="$A"; return 1
+  fi
+  if [ $# -gt 0 ] && [ "$1" != - ]; then entries=$(printf '%s\n' "$@")
+  elif [ "${1:-}" = - ]; then entries=$(cat)
+  else entries=$(cat "$DIR/calendar.txt" 2>/dev/null); fi
+  # plan: "BAD<TAB>line", "NONE<TAB>n" or one "PIECE<TAB>from<TAB>to<TAB>minute<TAB>start<TAB>name"
+  # per piece, in seconds of the original; "to" is "end" on the last one (an
+  # empty field would vanish: read merges consecutive tabs).
+  plan=$(printf '%s\n' "$entries" | awk -v st="$st" -v dur="$dur" '
+    function dfc(y, m, d) { y -= (m <= 2); e = int(y / 400); yoe = y - e * 400
+      doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+      return e * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy - 719468 }
+    function civil(x,   z, e, doe, yoe, y, doy, mp, d, m, s) {
+      z = int(x / 86400) + 719468; s = x % 86400; e = int(z / 146097); doe = z - e * 146097
+      yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
+      y = yoe + e * 400; doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100))
+      mp = int((5 * doy + 2) / 153); d = doy - int((153 * mp + 2) / 5) + 1; m = mp + (mp < 10 ? 3 : -9); y += (m <= 2)
+      CMIN = sprintf("%04d-%02d-%02d_%02d-%02d", y, m, d, int(s / 3600), int(s % 3600 / 60))
+      CISO = sprintf("%04d-%02d-%02dT%02d:%02d:%02d", y, m, d, int(s / 3600), int(s % 3600 / 60), s % 60) }
+    BEGIN { dur += 0; rsec = substr(st, 18, 2) + 0
+      R = dfc(substr(st, 1, 4) + 0, substr(st, 6, 2) + 0, substr(st, 9, 2) + 0) * 86400 + substr(st, 12, 2) * 3600 + substr(st, 15, 2) * 60 + rsec; n = 0 }
+    { l = $0; sub(/^[ \t]+/, "", l); sub(/[ \t\r]+$/, "", l)
+      if (l == "" || l ~ /^#/) next
+      sub(/  +\[[a-z]+\]( .*)?$/, "", l)                  # ipsio-calendar: [source] and link
+      if (match(l, /^[0-9-]+ [0-9:]+ - /)) l = substr(l, 1, RLENGTH - 3) " " substr(l, RLENGTH + 1)
+      if (l !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-2][0-9]:[0-5][0-9] [0-2][0-9]:[0-5][0-9]( |$)/ || substr(l, 12, 2) + 0 > 23 || substr(l, 18, 2) + 0 > 23) { print "BAD\t" l; bad = 1; exit }
+      day = dfc(substr(l, 1, 4) + 0, substr(l, 6, 2) + 0, substr(l, 9, 2) + 0) * 86400
+      s = day + substr(l, 12, 2) * 3600 + substr(l, 15, 2) * 60 - R
+      e = day + substr(l, 18, 2) * 3600 + substr(l, 21, 2) * 60 - R
+      if (e <= s) e += 86400                              # crosses midnight, as in the list
+      name = substr(l, 23); sub(/^ +/, "", name)
+      if (e <= 0 || s >= dur) next                        # outside the recording
+      # insertion sort by start, then end (no asort in the Mac awk)
+      for (i = n; i > 0 && (S[i] > s || (S[i] == s && E[i] > e)); i--) { S[i+1] = S[i]; E[i+1] = E[i]; N[i+1] = N[i] }
+      S[i+1] = s; E[i+1] = e; N[i+1] = name; n++ }
+    END { if (bad) exit
+      k = 0; last = -1e18
+      for (i = 1; i <= n; i++) if (E[i] > last) { k++; KS[k] = S[i]; KE[k] = E[i]; KN[k] = N[i]; last = E[i] }
+      p = 1; F[1] = 0; PN[1] = KN[1]
+      for (i = 2; i <= k; i++) { b = (KE[i-1] > KS[i]) ? KE[i-1] : KS[i]; if (b >= dur) break; p++; F[p] = b; PN[p] = KN[i] }
+      if (p < 2) { print "NONE\t" k; exit }
+      for (i = 1; i <= p; i++) { civil(R + F[i]); printf "PIECE\t%d\t%s\t%s\t%s\t%s\n", F[i], (i < p ? sprintf("%d", F[i+1]) : "end"), CMIN, CISO, PN[i] } }')
+  case "$plan" in
+    BAD*) t cut_bad_entry "$(printf '%s' "$plan" | cut -f2-)"; state verdict=BAD_ENTRY file="$A"; return 1;;
+    NONE*|"") t cut_nothing "$base" "$(printf '%s' "$plan" | cut -f2)"; state verdict=NOTHING_TO_CUT file="$A"; return 1;;
+  esac
+  local kind ss to minute iso name title out n made="" cuts="" lines="" count=0
+  while IFS=$'\t' read -r kind ss to minute iso name; do
+    [ "$kind" = PIECE ] || continue
+    [ "$to" = end ] && to=""
+    title=$(printf '%s' "$name" | tr '\n\r\t' '   ' | sed -E 's#[/:]#-#g; s/^ +| +$//g')
+    out="$dir/$minute${title:+ $title}.$ext"; n=2
+    while [ -e "$out" ] || [ -e "$out.start" ]; do out="$dir/$minute${title:+ $title} ($n).$ext"; n=$((n+1)); done
+    # -ss/-to before -i: positions in the original's own timeline.
+    if ! ffmpeg -nostdin -hide_banner -v error -n -ss "$ss" ${to:+-to "$to"} -i "$A" -map 0 -c copy -avoid_negative_ts make_zero "$out" < /dev/null >> "$DIR/cut.log" 2>&1 || [ ! -s "$out" ]; then
+      rm -f "$out"
+      printf '%s' "$made" | while IFS= read -r m; do [ -n "$m" ] && rm -f "$m" "$m.start"; done
+      t cut_failed "$(basename "$out")"; state verdict=CUT_FAILED file="$A"; return 1
+    fi
+    printf '%s%s\n' "$iso" "$off" > "$out.start"
+    made="$made$out"$'\n'; count=$((count+1))
+    [ "$ss" = 0 ] || cuts="${cuts:+$cuts,}$ss"
+    lines="$lines$(t cut_piece "$(basename "$out")" "$(hms "$ss")" "${to:+$(hms "$to")}")"$'\n'
+  done <<< "$plan"
+  # Evidence only once every piece is written: a failed run leaves nothing.
+  printf '%s' "$made" | while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    printf '%s  %s\n' "$(sha256_of "$m")" "$(basename "$m")" > "$m.sha256"
+    chmod a-w "$m" "$m.sha256" "$m.start" 2>/dev/null
+  done
+  t cut_done "$count"
+  printf '%s' "$lines"
+  echo ""
+  t detail "$(t detail_cut "$cuts" "$from")"
+  state verdict=CUT pieces="$count" cuts="$cuts" start_from="$from" file="$A"
+}
+# hms <seconds>: H:MM:SS.
+hms() { printf '%d:%02d:%02d' $(($1 / 3600)) $(($1 % 3600 / 60)) $(($1 % 60)); }
+
+# ------------------------------------------------------------- open-link ---
+# open-link <url> (#20): opens a calendar meeting in a clean browser window. A
+# browser that restores its last session re-entered old meeting rooms and the
+# room heard itself (echo). So, before opening, every OTHER meeting tab
+# (Meet, Zoom, Teams, Webex) in OPEN_BROWSER is closed, back to front: the
+# browser numbers windows and tabs by position, and closing tab 2 first would
+# turn tab 3 into tab 2 and close the wrong one (from the last window down, and
+# from the last tab down in each, nothing still to close moves). A tab already in
+# this same meeting is kept, and then nothing new is opened: closing it would
+# drop someone who joined early. Then the link opens in a new window.
+# - Opt-in: OPEN_LINK='1' in the conf. Off, it opens and closes nothing. The app
+#   calls it once per calendar meeting, OPEN_LINK_BEFORE_MIN (1) minute before
+#   the start.
+# - Only a meeting link is opened (the same services the calendar keeps), never
+#   a file:// or any other address that a calendar entry might carry.
+# - OPEN_BROWSER: a Chromium browser (Google Chrome, the default; Microsoft
+#   Edge, Brave Browser), read and closed through osascript, opened with
+#   open -na <browser> --args --new-window <url>.
+OPEN_BROWSER=$(printf '%s' "${OPEN_BROWSER:-Google Chrome}" | tr -cd 'A-Za-z0-9 .-')
+# meeting_url <url>: 0 when it is a meeting room link.
+meeting_url() {
+  printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | grep -qE '^https://(meet\.google\.com/[a-z]{3,4}-[a-z]{4}-[a-z]{3,4}|([a-z0-9-]+\.)*zoom\.us/(j|my|w|s|wc)/|teams\.microsoft\.com/l/meetup-join/|teams\.live\.com/meet/|([a-z0-9-]+\.)*webex\.com/(meet|join|[a-z0-9-]+/j\.php))'
+}
+# room <url>: what identifies the room (no scheme, query, fragment or final /).
+room() { printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's#^https?://##; s/[?#].*$//; s#/+$##'; }
+# browser_tabs: "window<TAB>tab<TAB>url" for every tab of OPEN_BROWSER, by
+# position (1 = front); nothing when it is not running (nothing to close, and
+# asking would launch it).
+browser_tabs() {
+  osascript -e "if application \"$OPEN_BROWSER\" is running then
+  tell application \"$OPEN_BROWSER\"
+    set out to \"\"
+    repeat with wi from 1 to (count of windows)
+      repeat with ti from 1 to (count of tabs of window wi)
+        set out to out & wi & (character id 9) & ti & (character id 9) & (URL of tab ti of window wi) & (character id 10)
+      end repeat
+    end repeat
+    return out
+  end tell
+end if" 2>/dev/null
+}
+# close_order <room>: reads browser_tabs lines and prints "window tab" for each
+# meeting tab of another room, in the order to close them: back to front.
+close_order() {
+  local w tb u
+  while IFS=$'\t' read -r w tb u; do
+    case "$w$tb" in ''|*[!0-9]*) continue;; esac
+    meeting_url "$u" || continue
+    [ "$(room "$u")" = "$1" ] && continue
+    echo "$w $tb"
+  done | sort -k1,1nr -k2,2nr
+}
+open_link() {
+  local url="${1:-}" want tabs order kept=0 closed=0 w tb u
+  [ -n "$url" ] || { t open_link_usage; state verdict=BAD_LINK; return 1; }
+  if [ "${OPEN_LINK:-0}" != 1 ]; then t open_link_off; state verdict=OPEN_LINK_OFF opened=0 closed=0; return 0; fi
+  meeting_url "$url" || { t open_link_bad; state verdict=BAD_LINK opened=0 closed=0; return 1; }
+  want=$(room "$url")
+  tabs=$(browser_tabs)
+  # The same room already open is kept: the person may already be in it.
+  while IFS=$'\t' read -r _ _ u; do
+    [ -n "$u" ] && meeting_url "$u" && [ "$(room "$u")" = "$want" ] && kept=1
+  done <<< "$tabs"
+  order=$(printf '%s\n' "$tabs" | close_order "$want")
+  while read -r w tb; do
+    [ -n "$w" ] || continue
+    osascript -e "tell application \"$OPEN_BROWSER\" to close tab $tb of window $w" >/dev/null 2>&1 && closed=$((closed+1))
+  done <<< "$order"
+  if [ "$kept" = 1 ]; then t open_link_already "$closed"; state verdict=ALREADY_OPEN opened=0 closed="$closed"; return 0; fi
+  if ! open -na "$OPEN_BROWSER" --args --new-window "$url" >/dev/null 2>&1; then
+    t open_link_failed; state verdict=OPEN_FAILED opened=0 closed="$closed"; return 1
+  fi
+  t open_link_done "$closed"; state verdict=OPENED opened=1 closed="$closed"
+}
+
 main() {
 case "$1" in
   start)
@@ -655,13 +913,17 @@ case "$1" in
         > "$LOG" 2>&1 &
     fi
     PID=$!
+    # The wall-clock start to the second, with its UTC offset, next to the
+    # recording (<file>.start): a copy loses the birth time and the name only
+    # has the minute, and a transcript aligned to the clock needs the second.
+    date +%Y-%m-%dT%H:%M:%S%z | sed -E 's/([+-][0-9]{2})([0-9]{2})$/\1:\2/' > "$OUT.start"
     echo "$PID" > "$PIDFILE"
     echo "$OUT" > "$FILEREC"
     echo "$MODE" > "$MODEREC"
     nohup caffeinate -dimsu -w "$PID" >/dev/null 2>&1 &
     sleep 2
     if ! kill -0 "$PID" 2>/dev/null; then
-      rm -f "$PIDFILE"; restore_output
+      rm -f "$PIDFILE" "$OUT.start"; restore_output
       t did_not_start; tail -c 400 "$LOG"; state verdict=DID_NOT_START; exit 1; fi
     MICOK=1
     if [ "$MODE" = "meeting" ]; then
@@ -832,7 +1094,7 @@ case "$1" in
     if [ "$MODE" = "meeting" ]; then MEAN=$(track_mean "$A" 1); MICM=$(track_mean "$A" 2)
     else MEAN=$(track_mean "$A" 0); MICM=""; fi
     HAS_VIDEO=$(ffprobe -v error -select_streams v -show_entries stream=codec_name -of csv=p=0 "$A" 2>/dev/null)
-    rm -f "$A" "$FILEREC"
+    rm -f "$A" "$A.start" "$FILEREC"
     [ -z "$HAS_VIDEO" ] && { t test_no_video; state verdict=TEST_NO_VIDEO; exit 1; }
     if [ -z "$MEAN" ] || [ "$(classify "$MEAN")" = "NO_SOUND" ]; then t test_no_sound; state verdict=TEST_NO_SOUND; exit 2; fi
     if [ "$MODE" = "meeting" ]; then
@@ -857,13 +1119,17 @@ case "$1" in
   doctor) doctor; exit $?;;
   # alarm <reason> [file]: the app's alarm went off; runs ON_ALARM (see on_alarm).
   alarm)
-    case "${2:-}" in silence|microphone|died|not_started|missed|preflight) ;; *) echo "usage: ipsio.sh alarm silence|microphone|died|not_started|missed|preflight [file]"; state verdict=BAD_ALARM; exit 1;; esac
+    case "${2:-}" in silence|microphone|died|not_started|missed|preflight|open_failed) ;; *) echo "usage: ipsio.sh alarm silence|microphone|died|not_started|missed|preflight|open_failed [file]"; state verdict=BAD_ALARM; exit 1;; esac
     on_alarm "$2" "${3:-$(current_file)}"
     state verdict=ALARM reason="$2" hook="$([ -n "${ON_ALARM:-}" ] && echo 1 || echo 0)"
     ;;
+  # cut <recording> [meeting...]: one file per meeting, the original untouched.
+  cut) shift; cut_rec "$@"; exit $?;;
+  # open-link <url>: the meeting in a clean browser window, if OPEN_LINK=1 (#20).
+  open-link) shift; open_link "$@"; exit $?;;
   # signals: sends what is queued for the office panel, says what is left.
   signals) signal_drain; echo "pending $(signals_pending)"; state signals_pending="$(signals_pending)";;
-  *) echo "usage: ipsio.sh start|level|check|status|stop|test|doctor|alarm|signals|folder|title|output|device|language|mode|microphone";;
+  *) echo "usage: ipsio.sh start|level|check|status|stop|test|doctor|alarm|signals|cut|open-link|folder|title|output|device|language|mode|microphone";;
 esac
 }
 
