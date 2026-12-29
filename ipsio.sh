@@ -624,10 +624,13 @@ case "$1" in
     SwitchAudioSource -c -t output > "$ORIG_OUTPUT"
     SwitchAudioSource -t output -s "$DEVICE" >/dev/null 2>&1
     rm -f "$LEVEL" "$LEVEL_MIC"
-    # -thread_queue_size 1024 before each avfoundation input: ffmpeg's default
+    # -thread_queue_size 1024 before each avfoundation input: ffmpeg's old default
     # input queue (8 packets) is small for a live device, and when the encoder
     # lags for a moment avfoundation drops packets ("Thread message queue
-    # blocking"), which is a gap in the screen or the sound.
+    # blocking"), which is a gap in the screen or the sound. ffmpeg 9 refuses it
+    # on an input and nothing records, so ask this ffmpeg first.
+    QUEUE="-thread_queue_size 1024"
+    ffmpeg -nostdin -v quiet $QUEUE -f lavfi -i anullsrc -t 0.01 -f null - >/dev/null 2>&1 || QUEUE=""
     METER="asetnsamples=n=48000,astats=metadata=1:reset=10,ametadata=print:key=lavfi.astats.Overall.RMS_level:direct=1:file="
     if [ "$MODE" = "meeting" ]; then
       # Meeting: track 1 = mix (computer + microphone), 2 = computer only (the
@@ -639,14 +642,14 @@ case "$1" in
       # meter reads the COMPUTER branch, never the mix: on the mix, your own
       # voice (or room noise) would hide a silent BlackHole, which is exactly
       # the failure this meter exists to catch.
-      nohup ffmpeg -nostdin -y -thread_queue_size 1024 -f avfoundation -capture_cursor 1 -framerate 12 -i "$VID:$AUD" \
-        -thread_queue_size 1024 -f avfoundation -i ":$MICI" \
+      nohup ffmpeg -nostdin -y $QUEUE -f avfoundation -capture_cursor 1 -framerate 12 -i "$VID:$AUD" \
+        $QUEUE -f avfoundation -i ":$MICI" \
         -filter_complex "[0:a]aresample=48000:async=1000,aformat=channel_layouts=stereo,asplit=3[s1][s2][s3];[1:a]aresample=48000:async=1000,aformat=channel_layouts=stereo,asplit=3[m1][m2][m3];[s1][m1]amix=inputs=2:duration=first:normalize=0[mix];[s3]${METER}${LEVEL}[meto];[m3]${METER}${LEVEL_MIC}[mico]" \
         -map 0:v -map "[mix]" -map "[s2]" -map "[m2]" -c:v h264_videotoolbox -b:v 4M -pix_fmt yuv420p -c:a aac -b:a 128k "$OUT" \
         -map "[meto]" -f null - -map "[mico]" -f null - \
         > "$LOG" 2>&1 &
     else
-      nohup ffmpeg -nostdin -y -thread_queue_size 1024 -f avfoundation -capture_cursor 1 -framerate 12 -i "$VID:$AUD" \
+      nohup ffmpeg -nostdin -y $QUEUE -f avfoundation -capture_cursor 1 -framerate 12 -i "$VID:$AUD" \
         -map 0:v -map 0:a -c:v h264_videotoolbox -b:v 4M -pix_fmt yuv420p -c:a aac -b:a 128k "$OUT" \
         -map 0:a -af "${METER}${LEVEL}" -f null - \
         > "$LOG" 2>&1 &

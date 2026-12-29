@@ -41,6 +41,9 @@ case " $* " in *" volumedetect "*)
 [Parsed_volumedetect_0] max_volume: -3.0 dB
 ' "$v" >&2; exit 0;;
 esac
+# ffmpeg 9 ($STUB/ffmpeg9) refuses -thread_queue_size on an input.
+[ -f "$STUB/ffmpeg9" ] && case " $* " in *" -thread_queue_size "*) echo "Error parsing options for input file" >&2; exit 1;; esac
+case " $* " in *" anullsrc "*) exit 0;; esac
 echo "$*" > "$STUB/ffmpeg-args"
 for a in "$@"; do
   # Pure bash, no fork per argument: forks are slow on some hosts, and stop
@@ -170,6 +173,13 @@ has "no screen refuses" "$(run start)" "verdict=NO_SCREEN"
 
 scenario; printf 'MacBook Pro Speakers\nBlackHole 2ch\n' > "$STUB/outputs"
 has "missing output device refuses" "$(run start)" "verdict=MISSING_DEVICE"
+
+scenario; conf "MODE='meeting'"; touch "$STUB/ffmpeg9"
+has "a meeting starts with ffmpeg 9" "$(run start)" "verdict=RECORDING"
+run stop >/dev/null
+scenario; touch "$STUB/ffmpeg9"
+has "a class starts with ffmpeg 9" "$(run start)" "verdict=RECORDING"
+run stop >/dev/null
 
 # ffmpeg 9 adds "  [uid:...]" after each name; ffmpeg 8 and older do not.
 scenario; conf "MODE='meeting'"
