@@ -171,6 +171,13 @@ has "no screen refuses" "$(run start)" "verdict=NO_SCREEN"
 scenario; printf 'MacBook Pro Speakers\nBlackHole 2ch\n' > "$STUB/outputs"
 has "missing output device refuses" "$(run start)" "verdict=MISSING_DEVICE"
 
+# ffmpeg 9 adds "  [uid:...]" after each name; ffmpeg 8 and older do not.
+scenario; conf "MODE='meeting'"
+sed -i.bak -E '/\[[0-9]+\] /s/$/  [uid:AB12-0001]/; s/(Capture screen 0)  \[uid.*/\1/' "$STUB/devices"
+has "device names with an ffmpeg 9 uid are found" "$(run doctor)" "missing= ok=dir,ffmpeg,blackhole,screen,microphone,"
+sed -i.bak 's/BlackHole 2ch  /BlackHole 2ch Copy  /; s/ MacBook Pro Microphone  / MacBook Pro Microphone [x]  /' "$STUB/devices"
+has "with a uid the whole name still counts" "$(run doctor)" "missing=blackhole,microphone"
+
 scenario; echo 3 > "$STUB/free"
 has "disk below the minimum refuses" "$(run start)" "verdict=DISK_FULL free_gb=3"
 

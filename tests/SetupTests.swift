@@ -84,6 +84,11 @@ struct SetupTests {
             check(i.count == 1 && i[0].key == "script" && !i[0].ok && !Setup.complete(i), "a doctor that did not answer is never green", keys(i))
         }
 
+        check(Setup.due(visible: true, unchanged: 0, sinceLast: 4), "a window in use checks at every tick")
+        check(!Setup.due(visible: true, unchanged: 15, sinceLast: 59), "a window forgotten open slows down")
+        check(Setup.due(visible: true, unchanged: 15, sinceLast: 60), "and still checks once a minute")
+        check(!Setup.due(visible: false, unchanged: 0, sinceLast: 600), "a hidden window does not check")
+
         let sh = Setup.terminalScript("brew install ffmpeg")
         check(sh.hasPrefix("#!/bin/bash") && sh.contains("shellenv") && sh.contains("https://brew.sh") && sh.contains("\nbrew install ffmpeg\n"),
               "the Terminal script loads Homebrew, stops without it and runs the command")

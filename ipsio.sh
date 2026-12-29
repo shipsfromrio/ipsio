@@ -227,6 +227,7 @@ index() {
     s == sec && match($0, /\[[0-9]+\] /) {
       i = substr($0, RSTART + 1); n = i
       sub(/\].*/, "", i); sub(/^[0-9]+\] /, "", n); sub(/[ \r]+$/, "", n)
+      sub(/ +\[uid:[^]]*\]$/, "", n)   # ffmpeg 9 appends the uid
       if (n == name) { print i; exit }
     }'
 }
